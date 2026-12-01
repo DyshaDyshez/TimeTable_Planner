@@ -1,0 +1,174 @@
+rules_version = '2';
+
+// ============================================================
+//  Правила Firestore для мульти-тенантной системы (компании)
+// ============================================================
+//  Логика:
+//   • Создатель (role = 'creator') — видит и меняет всё.
+//   • Админ компании (adminUsers/{uid}.companyId = X) — видит и меняет
+//     ТОЛЬКО документы с companyId == X. Документы других компаний ему
+//     недоступны даже при прямом запросе к Firestore.
+//   • Сотруднические страницы (checkin.html, employee.html,
+//     employee-stats.html, employee-view.html) в текущей архитектуре
+//     работают без входа в Firebase. Для них оставлен доступ
+//     «неаутентифицированный» (publicEmployee). Это осознанный компромисс:
+//     полноценная защита сотруднических страниц требует Firebase
+//     Anonymous Auth + Cloud Functions (см. SECURITY.md).
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- ХЕЛПЕРЫ ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function adminExists() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid));
+    }
+
+    function adminData() {
+      return get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return adminExists();
+    }
+
+    function isCreator() {
+      return isAdmin() && adminData().role == 'creator';
+    }
+
+    function isCompanyAdmin() {
+      return isAdmin() && adminData().role != 'creator';
+    }
+
+    function myCompany() {
+      return adminData().companyId;
+    }
+
+    // Документ принадлежит компании текущего админа
+    function sameCompany(data) {
+      return isCompanyAdmin() && data.companyId == myCompany();
+    }
+
+    // Сотруднические страницы без Firebase Auth (текущая архитектура)
+    function publicEmployee() {
+      return !signedIn();
+    }
+
+    // Запись/обновление админом: и старый, и новый документ — его компании
+    function adminWriteOk() {
+      return isCompanyAdmin() &&
+        request.resource.data.companyId == myCompany();
+    }
+
+    // ============================================================
+    //  ПРОФИЛИ АДМИНОВ
+    // ============================================================
+    match /adminUsers/{uid} {
+      // Свой профиль можно прочитать; создатель — все
+      allow read: if isCreator() || (signedIn() && request.auth.uid == uid);
+      // Создавать/менять админов может только создатель
+      allow create, update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  КОМПАНИИ
+    // ============================================================
+    match /companies/{companyId} {
+      allow read: if isCreator() || (isCompanyAdmin() && myCompany() == companyId);
+      allow create, update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  ЖУРНАЛ ДЕЙСТВИЙ
+    // ============================================================
+    match /auditLog/{logId} {
+      allow read: if isCreator() || isCompanyAdmin();
+      allow create: if signedIn();
+      allow update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  СОТРУДНИКИ
+    //  Пишет только админ/создатель. Читают: админ своей компании,
+    //  создатель и сотруднические страницы (для входа по PIN).
+    // ============================================================
+    match /salaryEmployees/{docId} {
+      allow read: if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk();
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ============================================================
+    //  НЕДЕЛИ / НАСТРОЙКИ / ОТМЕТКИ / АВАНСЫ / ЗАПРОСЫ / РАСПИСАНИЕ
+    //  Админ — только своя компания. Сотруднические страницы пишут
+    //  свои данные (publicEmployee).
+    //  Чтение legacy-документов без companyId для авторизованного
+    //  админа закрыто — сначала выполните migrate.html.
+    // ============================================================
+
+    match /salaryWeeks/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data) || publicEmployee();
+    }
+
+    match /salarySettings/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    match /attendance/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    match /salaryRequests/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    match /salaryAdvanceRequests/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    match /salaryAdvances/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    match /employeeSchedule/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk();
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // Прочее (служебные настройки интеграций и т.п.) — только создатель
+    match /settings/{docId} {
+      allow read, write: if isCreator();
+    }
+
+    // Всё остальное по умолчанию запрещено
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Отметка</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: radial-gradient(1100px 620px at 88% -10%, rgba(255,181,46,.13), transparent 60%),
+                        radial-gradient(900px 700px at -12% 108%, rgba(62,207,168,.10), transparent 60%),
+                        linear-gradient(180deg,var(--bg2),var(--bg) 60%);
+            font-family: var(--body);
+            margin: 0;
+            padding: 20px;
+        }
+        .container { max-width: 420px; width: 100%; }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 24px;
+            padding: 32px 24px;
+            text-align: center;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+        }
+        .name { font-size: 1.8rem; font-weight: bold; color: var(--amber2); margin-bottom: 4px; }
+        .id-label { font-size: .7rem; color: var(--mut); font-family: var(--mono); margin-bottom: 16px; }
+        .status { font-size: 1.6rem; margin: 16px 0 8px; font-weight: bold; transition: color .3s; }
+        .status.success { color: #3ecfa8; }
+        .status.error { color: #e5484d; }
+        .status.loading { color: var(--amber); }
+        .time { font-family: var(--mono); font-size: 1.1rem; color: var(--mut); }
+        .pin-input { margin: 20px 0 12px; }
+        .pin-input input {
+            width: 100%; padding: 14px; border-radius: 12px;
+            border: 1px solid var(--line); background: var(--bg2);
+            color: var(--txt); font-size: 1.4rem; text-align: center;
+            letter-spacing: 8px; font-family: var(--mono);
+            max-width: 200px; margin: 0 auto;
+        }
+        .pin-input input:focus { outline: 2px solid var(--amber); }
+        .pin-input .hint { font-size: .7rem; color: var(--mut); margin-top: 6px; }
+        .btn-confirm {
+            background: var(--amber); color: #241d10; border: none;
+            padding: 14px 30px; border-radius: 12px; font-weight: bold;
+            font-size: 1rem; cursor: pointer; transition: .2s;
+            width: 100%; margin-top: 8px;
+        }
+        .btn-confirm:hover { filter: brightness(1.1); }
+        .btn-confirm:disabled { opacity: 0.5; cursor: not-allowed; }
+        .close-btn {
+            margin-top: 16px; background: rgba(255,255,255,.05);
+            color: var(--mut); border: 1px solid var(--line);
+            padding: 10px 24px; border-radius: 12px; font-size: .9rem;
+            cursor: pointer; transition: .2s; display: none;
+        }
+        .close-btn.show { display: inline-block; }
+        .close-btn:hover { border-color: var(--mut); color: var(--txt); }
+        .sub { font-size: .8rem; color: var(--mut); margin-top: 12px; min-height: 40px; }
+        #pinError { color: var(--red); font-size: .8rem; min-height: 20px; margin-top: 6px; }
+        .status-icon { font-size: 2rem; display: block; margin-bottom: 4px; }
+        .debug-info {
+            font-size: .6rem; color: var(--mut); margin-top: 16px;
+            padding: 8px; border-top: 1px solid var(--line);
+            opacity: 0.5; word-break: break-all;
+        }
+        .history-list {
+            font-size: .65rem; color: var(--mut); margin-top: 8px;
+            padding: 6px 10px; background: rgba(255,255,255,.03);
+            border-radius: 6px; border: 1px solid var(--line);
+            min-height: 24px; text-align: left;
+        }
+        .history-list .entry { display: inline-block; margin: 0 4px; }
+        .history-list .entry.in { color: var(--teal); }
+        .history-list .entry.out { color: var(--red); }
+
+        /* ФИНАЛЬНЫЙ ЭКРАН (после отметки) */
+        .final-screen {
+            position: fixed;
+            inset: 0;
+            background: var(--bg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 16px;
+            z-index: 99999;
+            padding: 20px;
+            text-align: center;
+        }
+        .final-screen .big-icon {
+            font-size: 5rem;
+            line-height: 1;
+            animation: pop-in .3s ease-out;
+        }
+        .final-screen .final-text {
+            font-size: 1.5rem;
+            font-weight: bold;
+        }
+        .final-screen .final-time {
+            font-family: var(--mono);
+            font-size: 1.2rem;
+            color: var(--mut);
+        }
+        .final-screen .final-hint {
+            font-size: .8rem;
+            color: var(--mut);
+            margin-top: 20px;
+            opacity: 0.6;
+        }
+        .final-screen.good .big-icon { color: var(--teal); }
+        .final-screen.good .final-text { color: var(--teal); }
+        .final-screen.bad .big-icon { color: var(--red); }
+        .final-screen.bad .final-text { color: var(--red); }
+
+        @keyframes pop-in {
+            0%   { transform: scale(0.3); opacity: 0; }
+            70%  { transform: scale(1.15); opacity: 1; }
+            100% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <!-- РЕЖИМ ВВОДА PIN -->
+            <div id="pinMode">
+                <div style="font-size:1.2rem; margin-bottom:4px;">🔐 Введите PIN-код</div>
+                <div class="pin-input">
+                    <input type="password" id="pinInput" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="___">
+                    <div class="hint">Ваш персональный код (3-6 цифр)</div>
+                </div>
+                <div id="pinError"></div>
+                <button class="btn-confirm" id="pinConfirmBtn">✅ Подтвердить</button>
+            </div>
+
+            <!-- РЕЖИМ ОТМЕТКИ -->
+            <div id="mainMode" style="display: none;">
+                <div class="name" id="employeeName">Имя</div>
+                <div class="id-label" id="employeeIdLabel">ID: —</div>
+                <div class="status loading" id="statusText">
+                    <span class="status-icon" id="statusIcon">⏳</span>
+                    <span id="statusLabel">Обработка...</span>
+                </div>
+                <div class="time" id="timeText">--:--</div>
+                <div class="sub" id="subText"></div>
+                <div class="history-list" id="historyList"></div>
+                <button class="close-btn" id="closeBtn">✕ Закрыть сейчас</button>
+                <div class="debug-info" id="debugInfo"></div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { firebaseConfig } from './config.js';
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { 
+            getFirestore, 
+            collection, addDoc, query, where, getDocs, 
+            doc, getDoc 
+        } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+
+        const pinMode = document.getElementById('pinMode');
+        const mainMode = document.getElementById('mainMode');
+        const pinInput = document.getElementById('pinInput');
+        const pinConfirmBtn = document.getElementById('pinConfirmBtn');
+        const pinError = document.getElementById('pinError');
+        const employeeNameEl = document.getElementById('employeeName');
+        const employeeIdLabel = document.getElementById('employeeIdLabel');
+        const statusText = document.getElementById('statusText');
+        const statusIcon = document.getElementById('statusIcon');
+        const statusLabel = document.getElementById('statusLabel');
+        const timeText = document.getElementById('timeText');
+        const subText = document.getElementById('subText');
+        const historyList = document.getElementById('historyList');
+        const closeBtn = document.getElementById('closeBtn');
+        const debugInfo = document.getElementById('debugInfo');
+
+        let currentEmployeeId = null;
+        let currentEmployeeName = '';
+        let currentEmployeeCompanyId = null;
+
+        // ★ Контекст компании/сотрудника из URL (deep-link), например:
+        //    checkin.html?company=<companyId>  — PIN поиска только внутри компании
+        //    checkin.html?employee=<employeeId> — сразу открыть этого сотрудника
+        const urlParams = new URLSearchParams(window.location.search);
+        const preEmployeeId = urlParams.get('employee');
+        const preCompanyId = urlParams.get('company');
+
+        // ★ Больше не авторизуем по localStorage: ID в localStorage можно подменить
+        // и отметиться за другого сотрудника. Всегда требуем PIN.
+        pinMode.style.display = 'block';
+        pinInput.focus();
+
+        async function findEmployeeByPin(pin, companyId) {
+            try {
+                let q = collection(db, 'salaryEmployees');
+                if (companyId) {
+                    // ★ Поиск только внутри указанной компании (тенанта)
+                    q = query(q, where('pin', '==', pin), where('companyId', '==', companyId));
+                } else {
+                    q = query(q, where('pin', '==', pin));
+                }
+                const snapshot = await getDocs(q);
+                if (snapshot.empty) return null;
+                // ★ PIN должен быть уникальным внутри компании. Если совпало
+                // несколько сотрудников — не угадываем, а просим администратора.
+                if (snapshot.docs.length > 1) {
+                    return { __ambiguous: true };
+                }
+                const doc = snapshot.docs[0];
+                const data = doc.data();
+                // Deep-link по employeeId: проверяем, что сотрудник существует
+                if (preEmployeeId && doc.id !== preEmployeeId) {
+                    return { __ambiguous: true };
+                }
+                return { id: doc.id, ...data };
+            } catch (error) {
+                console.error('Ошибка поиска по PIN:', error);
+                return null;
+            }
+        }
+
+        function enterMainMode(employeeId) {
+            localStorage.setItem('selectedEmployeeId', employeeId);
+            pinMode.style.display = 'none';
+            mainMode.style.display = 'block';
+            employeeNameEl.textContent = currentEmployeeName;
+            employeeIdLabel.textContent = `ID: ${employeeId.substring(0, 8)}...`;
+            performAttendance(employeeId);
+        }
+
+        function getWeekKey(date) {
+            const d = new Date(date);
+            const day = d.getUTCDay() || 7;
+            d.setUTCDate(d.getUTCDate() + 4 - day);
+            const y = d.getUTCFullYear();
+            const week = Math.ceil(((d - Date.UTC(y, 0, 1)) / 864e5 + 1) / 7);
+            return `${y}-W${String(week).padStart(2, '0')}`;
+        }
+
+        // ★ Локальная дата (а не UTC), иначе около полуночи отметка уходит во вчера/завтра
+        function getLocalDateStr(d = new Date()) {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function setStatus(type, message, timeStr) {
+            statusText.classList.remove('success', 'error', 'loading');
+            if (type === 'in') {
+                statusText.classList.add('success');
+                statusIcon.textContent = '✅';
+                statusLabel.textContent = message || 'Пришёл';
+            } else if (type === 'out') {
+                statusText.classList.add('error');
+                statusIcon.textContent = '🚪';
+                statusLabel.textContent = message || 'Ушёл';
+            } else if (type === 'loading') {
+                statusText.classList.add('loading');
+                statusIcon.textContent = '⏳';
+                statusLabel.textContent = message || 'Загрузка...';
+            } else if (type === 'error') {
+                statusText.classList.add('error');
+                statusIcon.textContent = '❌';
+                statusLabel.textContent = message || 'Ошибка';
+            }
+            if (timeStr) timeText.textContent = `⏱ ${timeStr}`;
+        }
+
+        function renderHistory(logs) {
+            if (!logs || logs.length === 0) {
+                historyList.innerHTML = 'Нет отметок за сегодня';
+                return;
+            }
+            const sorted = [...logs].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+            const html = sorted.map(l => {
+                const t = new Date(l.timestamp);
+                const time = t.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+                const icon = l.type === 'in' ? '✅' : '🚪';
+                const cls = l.type === 'in' ? 'in' : 'out';
+                return `<span class="entry ${cls}">${icon} ${time}</span>`;
+            }).join(' → ');
+            historyList.innerHTML = `📋 ${html}`;
+        }
+
+        // ============================================================
+        // ★ ГЛАВНОЕ: финальный экран + попытка закрыть + очистка страницы
+        // ============================================================
+        function showFinalScreenAndClose(type, timeStr) {
+            const isIn = type === 'in';
+            const icon = isIn ? '✅' : '🚪';
+            const text = isIn ? 'Вы пришли' : 'Вы ушли';
+
+            // 1. Рисуем финальный экран поверх всего
+            const finalEl = document.createElement('div');
+            finalEl.className = 'final-screen ' + (isIn ? 'good' : 'bad');
+            finalEl.innerHTML = `
+                <div class="big-icon">${icon}</div>
+                <div class="final-text">${text}</div>
+                <div class="final-time">${timeStr}</div>
+                <div class="final-hint">Можно закрыть страницу</div>
+            `;
+            document.body.appendChild(finalEl);
+
+            // 2. Через 1 секунду пробуем все способы закрытия/очистки
+            setTimeout(() => {
+                // Способ 1: window.close() — для WebView/открытых через window.open
+                try { window.close(); } catch (e) {}
+
+                // Способ 2: редирект на about:blank
+                setTimeout(() => {
+                    try { window.location.replace('about:blank'); } catch (e) {}
+
+                    // Способ 3: полностью очищаем DOM (100% работает везде)
+                    setTimeout(() => {
+                        try {
+                            document.documentElement.innerHTML = '';
+                            document.body.innerHTML = '';
+                            document.body.style.background = '#000';
+                        } catch (e) {}
+                    }, 300);
+                }, 300);
+            }, 500);
+        }
+
+        // ============================================
+        // ОСНОВНАЯ ЛОГИКА ОТМЕТКИ
+        // ============================================
+        async function performAttendance(employeeId) {
+            setStatus('loading', 'Загрузка...');
+            debugInfo.textContent = '⏳ Проверка...';
+            historyList.innerHTML = '';
+
+            try {
+                const today = new Date();
+                const todayStr = getLocalDateStr(today);
+
+                const q = query(
+                    collection(db, 'attendance'),
+                    where('employeeId', '==', employeeId),
+                    where('date', '==', todayStr)
+                );
+                const snapshot = await getDocs(q);
+                const logs = [];
+                snapshot.forEach(doc => logs.push({ id: doc.id, ...doc.data() }));
+                logs.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+
+                renderHistory(logs);
+
+                // ===== ОПРЕДЕЛЯЕМ ТИП ОТМЕТКИ =====
+                let type;
+                const now = new Date();
+
+                if (logs.length === 0) {
+                    type = 'in';
+                } else {
+                    const last = logs[logs.length - 1];
+                    if (last.type === 'in') type = 'out';
+                    else type = 'in';
+                }
+
+                const dateStr = getLocalDateStr(now);
+                const weekKey = getWeekKey(now);
+                const timestamp = now.toISOString();
+
+                const docRef = await addDoc(collection(db, 'attendance'), {
+                    employeeId: employeeId,
+                    companyId: currentEmployeeCompanyId,
+                    timestamp: timestamp,
+                    type: type,
+                    date: dateStr,
+                    weekKey: weekKey,
+                    source: 'nfc'
+                });
+
+                const timeStr = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+                const label = type === 'in' ? '✅ Пришёл' : '🚪 Ушёл';
+
+                setStatus(type, label, timeStr);
+                subText.innerHTML = `✅ Отметка сохранена.<br><small style="opacity:.7;">Страница закроется через 1 сек...</small>`;
+
+                const updatedLogs = [...logs, { type, timestamp }];
+                renderHistory(updatedLogs);
+
+                debugInfo.textContent = `📝 ${type} | ${dateStr} | ${weekKey} | ID: ${docRef.id}`;
+                console.log('✅ Отметка сохранена:', { employeeId, type, dateStr, weekKey, timestamp });
+
+                // ★★ Показываем финальный экран и пытаемся закрыть/очистить
+                showFinalScreenAndClose(type, timeStr);
+
+            } catch (error) {
+                console.error('Ошибка:', error);
+                setStatus('error', 'Ошибка: ' + error.message);
+                closeBtn.classList.add('show');
+                subText.textContent = 'Попробуйте ещё раз.';
+                debugInfo.textContent = '❌ ' + error.message;
+                // При ошибке НЕ закрываем — сотрудник должен видеть проблему
+            }
+        }
+
+        // ============================================
+        // ОБРАБОТЧИКИ
+        // ============================================
+        pinConfirmBtn.addEventListener('click', async () => {
+            const pin = pinInput.value.trim();
+            if (!pin || pin.length < 3) {
+                pinError.textContent = '❌ Введите 3-6 цифр';
+                return;
+            }
+
+            pinConfirmBtn.disabled = true;
+            pinConfirmBtn.textContent = '⏳ Проверка...';
+            pinError.textContent = '';
+
+            try {
+                let employee;
+                if (preEmployeeId) {
+                    // Deep-link: открываем конкретного сотрудника (проверяем, что он существует)
+                    const empDoc = await getDoc(doc(db, 'salaryEmployees', preEmployeeId));
+                    if (!empDoc.exists()) {
+                        pinError.textContent = '❌ Сотрудник не найден';
+                        pinConfirmBtn.disabled = false;
+                        pinInput.value = '';
+                        pinInput.focus();
+                        return;
+                    }
+                    const empData = empDoc.data();
+                    employee = { id: empDoc.id, ...empData };
+                    if (preCompanyId && empData.companyId && empData.companyId !== preCompanyId) {
+                        pinError.textContent = '❌ Сотрудник не относится к этой компании';
+                        pinConfirmBtn.disabled = false;
+                        pinInput.value = '';
+                        pinInput.focus();
+                        return;
+                    }
+                } else {
+                    employee = await findEmployeeByPin(pin, preCompanyId);
+                }
+
+                if (!employee) {
+                    pinError.textContent = '❌ Неверный PIN-код';
+                    pinConfirmBtn.disabled = false;
+                    pinInput.value = '';
+                    pinInput.focus();
+                    return;
+                }
+
+                if (employee.__ambiguous) {
+                    pinError.textContent = '❌ PIN совпадает у нескольких сотрудников. Обратитесь к администратору.';
+                    pinConfirmBtn.disabled = false;
+                    pinInput.value = '';
+                    pinInput.focus();
+                    return;
+                }
+
+                currentEmployeeId = employee.id;
+                currentEmployeeName = employee.name || 'Сотрудник';
+                currentEmployeeCompanyId = employee.companyId || null;
+                enterMainMode(employee.id);
+            } catch (error) {
+                pinError.textContent = '❌ Ошибка: ' + error.message;
+                pinConfirmBtn.disabled = false;
+                pinConfirmBtn.textContent = '✅ Подтвердить';
+            }
+        });
+
+        pinInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') pinConfirmBtn.click();
+        });
+
+        // Кнопка «Закрыть сейчас» — если нужно закрыть вручную (для отладки)
+        closeBtn.addEventListener('click', () => {
+            try { window.close(); } catch (e) {}
+            setTimeout(() => {
+                try { window.location.replace('about:blank'); } catch (e) {}
+                setTimeout(() => {
+                    document.documentElement.innerHTML = '';
+                    document.body.style.background = '#000';
+                }, 500);
+            }, 500);
+        });
+
+        console.log('✅ Страница отметок загружена');
+    </script>
+</body>
+</html>

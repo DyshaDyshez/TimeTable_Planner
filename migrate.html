@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Миграция companyId</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body { padding: 30px 16px; }
+        .wrap { max-width: 900px; margin: 0 auto; }
+        .migrate-head { display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom: 20px; }
+        .migrate-head h1 { font-family: var(--display); color: var(--amber); margin: 0; }
+        .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+        .row { display:flex; gap: 12px; flex-wrap: wrap; align-items:center; }
+        #migrateLog {
+            background: #0a1119; border: 1px solid var(--line); border-radius: 10px;
+            padding: 14px; font-family: var(--mono); font-size: .78rem;
+            max-height: 460px; overflow:auto; white-space:pre-wrap; line-height:1.5;
+        }
+        .ok { color: var(--teal); }
+        .warn { color: var(--amber); }
+        .err { color: var(--red); }
+        #migrateStatus { font-size:.9rem; margin-top: 10px; }
+        .note { color: var(--mut); font-size: .8rem; line-height: 1.6; }
+        .btn { border: none; border-radius: 8px; padding: 10px 20px; cursor: pointer; font-weight: bold; }
+        .btn-scan { background: var(--amber); color: #241d10; }
+        .btn-run { background: var(--teal); color: #0c1520; }
+        .btn:disabled { opacity: .5; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <div class="wrap" id="migrateApp" style="display:none;">
+        <div class="migrate-head">
+            <h1>🛠️ Миграция companyId</h1>
+            <div class="row">
+                <span id="whoami" class="note"></span>
+                <button class="btn" id="logoutBtn" style="background:var(--line); color:var(--txt);">Выйти</button>
+            </div>
+        </div>
+
+        <div class="panel">
+            <p class="note">
+                Утилита проставляет <b>companyId</b> в старые документы (недели, отметки, настройки,
+                авансы, запросы, расписание), у которых его нет. Компания определяется по
+                сотруднику из коллекции <code>salaryEmployees</code>.<br>
+                Это нужно, потому что админ-панель теперь запрашивает данные только своей компании
+                и не видит документы без <code>companyId</code>.<br><br>
+                <b>Порядок:</b> 1) «Сканировать» → 2) проверить план → 3) «Выполнить миграцию».
+                Рекомендуется сначала сделать резервную копию Firestore.
+            </p>
+            <div class="row" style="margin-top:12px;">
+                <button class="btn btn-scan" id="scanBtn">🔍 Сканировать</button>
+                <button class="btn btn-run" id="migrateBtn">🚀 Выполнить миграцию</button>
+            </div>
+            <div id="migrateStatus"></div>
+        </div>
+
+        <div class="panel">
+            <div id="migrateLog">Готово к сканированию…</div>
+        </div>
+    </div>
+
+    <script type="module" src="migrate.js"></script>
+</body>
+</html>
