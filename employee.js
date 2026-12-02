@@ -89,7 +89,7 @@ function formatDateShort(d) {
 function updateStatsLink() {
     const statsLink = document.getElementById('statsLink');
     if (statsLink && EMPLOYEE_ID) {
-        statsLink.href = `employee-stats.html?id=${EMPLOYEE_ID}`;
+        statsLink.href = `employee-stats.html?id=${EMPLOYEE_ID}${employeeCompanyId ? '&company=' + employeeCompanyId : ''}`;
     }
 }
 
@@ -100,7 +100,9 @@ function updateStatsLink() {
 async function getEmployeeAdvances(employeeId) {
     try {
         const advancesRef = collection(db, 'salaryAdvances');
-        const q = query(advancesRef, where('employeeId', '==', employeeId));
+        const q = employeeCompanyId
+            ? query(advancesRef, where('employeeId', '==', employeeId), where('companyId', '==', employeeCompanyId))
+            : query(advancesRef, where('employeeId', '==', employeeId));
         const snapshot = await getDocs(q);
         const advances = [];
         snapshot.forEach((doc) => {

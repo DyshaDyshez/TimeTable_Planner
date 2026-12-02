@@ -4,7 +4,7 @@ import {
     getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { 
-    getAuth, onAuthStateChanged, signOut, createUserWithEmailAndPassword 
+    getAuth, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword 
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
     normalizeCompany, DEFAULT_COMPANY_SETTINGS, limitText,
@@ -31,23 +31,57 @@ function escapeHtml(value) {
 
 // Проверка на Создателя
 onAuthStateChanged(auth, async (user) => {
-    if (!user) { window.location.href = 'index.html'; return; }
-    
-    // ★ Читаем СВОЙ профиль по uid (а не поиск по email). Это и корректнее
-    // (email может быть неуникален), и совместимо с правилами безопасности.
+    const authScreen = document.getElementById('creatorAuthScreen');
+    const content = document.getElementById('creatorContent');
+    if (!user) {
+        // ★ Отдельный экран входа панели Создателя
+        if (authScreen) authScreen.classList.add('active');
+        if (content) content.style.display = 'none';
+        return;
+    }
     try {
+        // ★ Читаем СВОЙ профиль по uid (а не поиск по email). Это и корректнее
+        // (email может быть неуникален), и совместимо с правилами безопасности.
         const pSnap = await getDoc(doc(db, 'adminUsers', user.uid));
         if (!pSnap.exists() || pSnap.data().role !== 'creator') {
             alert('⛔ Доступ только для Создателя');
             window.location.href = 'admin-dashboard.html';
             return;
         }
-        loadData();
+        if (authScreen) authScreen.classList.remove('active');
+        if (content) content.style.display = 'block';
+        await loadData();
     } catch (e) {
         alert('Ошибка доступа: ' + e.message);
         window.location.href = 'index.html';
     }
 });
+
+// ★ ЛОГИН / ВЫХОД в панели Создателя (собственный экран входа)
+const creatorLoginBtn = document.getElementById('creatorLoginBtn');
+if (creatorLoginBtn) {
+    creatorLoginBtn.addEventListener('click', async () => {
+        const emailEl = document.getElementById('creatorLoginEmail');
+        const passEl = document.getElementById('creatorLoginPassword');
+        const errEl = document.getElementById('creatorLoginError');
+        if (!emailEl || !passEl) return;
+        if (errEl) errEl.textContent = '';
+        try {
+            await signInWithEmailAndPassword(auth, emailEl.value, passEl.value);
+        } catch (e) {
+            if (errEl) errEl.textContent = '❌ ' + (e.message || 'Ошибка входа');
+        }
+    });
+}
+document.getElementById('creatorLoginPassword')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('creatorLoginBtn')?.click();
+});
+const creatorLogoutBtn = document.getElementById('creatorLogoutBtn');
+if (creatorLogoutBtn) {
+    creatorLogoutBtn.addEventListener('click', async () => {
+        await signOut(auth);
+    });
+}
 
 let companyStats = {}; // ★ Глобальная переменная для статистики
 
@@ -178,18 +212,48 @@ function renderCompanies() {
                 </div>
 
                 <div class="card-actions">
-                    <button class="btn-settings" onclick="window.openSettings('${escapeHtml(c.id)}')">⚙️ Настройки</button>
-                    <button class="btn-add-admin" onclick="window.openAdminModal('${escapeHtml(c.id)}')">👤 + Админ</button>
+                    <button class="btn-settings" data-action="settings" data-company-id="${escapeHtml(c.id)}">⚙️ Настройки</button>
+                    <button class="btn-add-admin" data-action="admin" data-company-id="${escapeHtml(c.id)}">👤 + Админ</button>
+                    <button class="btn-employees" data-action="employees" data-company-id="${escapeHtml(c.id)}">👥 Сотрудники</button>
+                    <button class="btn-employees" data-action="open-admin" data-company-id="${escapeHtml(c.id)}">🔗 В админку</button>
                 </div>
             </div>
         `;
     }).join('');
 }
 
+// ★ Делегирование кликов по кнопкам карточки компании.
+// Надёжнее inline-onclick: не ломается от кавычек/апострофов в названии
+// компании и работает даже если кнопка перерисована.
+document.getElementById('companiesGrid').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const companyId = btn.dataset.companyId;
+    if (!companyId) return;
+    const company = allCompanies.find(c => c.id === companyId);
+    const companyName = company ? (company.name || '') : '';
+
+    switch (action) {
+        case 'settings':
+            window.openSettings(companyId);
+            break;
+        case 'admin':
+            window.openAdminModal(companyId);
+            break;
+        case 'employees':
+            window.openCompanyEmployees(companyId, companyName);
+            break;
+        case 'open-admin':
+            window.openCompanyAdmin(companyId);
+            break;
+    }
+});
+
 // Создание компании
 document.getElementById('createCompanyBtn').onclick = async () => {
     const name = document.getElementById('newCompanyName').value.trim();
-    if (!name) return alert('Введите название');
+    if (!name) { showToast('❌ Введите название'); return; }
 
     const docRef = doc(collection(db, 'companies'));
     await setDoc(docRef, {
@@ -394,7 +458,7 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
     };
 
     const companyName = document.getElementById('set_companyName').value.trim();
-    if (!companyName) return alert('Название компании не может быть пустым');
+    if (!companyName) { showToast('❌ Название компании не может быть пустым'); return; }
 
     const profile = {
         name: companyName,
@@ -418,10 +482,10 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
             settings: newSettings,
             updatedAt: new Date().toISOString()
         });
-        alert('✅ Все настройки сохранены!');
+        showToast('✅ Все настройки сохранены!');
         document.getElementById('settingsModal').classList.remove('active');
         loadData();
-    } catch (e) { alert('Ошибка: ' + e.message); }
+    } catch (e) { showToast('❌ Ошибка сохранения настроек: ' + e.message); }
 };
 
 // Приостановка / активация компании
@@ -450,7 +514,7 @@ window.toggleCompanyStatus = async () => {
         }
         showToast(next === 'suspended' ? '⏸️ Компания приостановлена' : '▶️ Компания активирована');
         await loadData();
-    } catch (e) { alert('Ошибка: ' + e.message); }
+    } catch (e) { showToast('❌ Ошибка: ' + e.message); }
 };
 
 // Экспорт всех данных компании в JSON
@@ -495,32 +559,52 @@ window.exportCompanyData = async () => {
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 3000);
     } catch (e) {
-        alert('Ошибка экспорта: ' + e.message);
+        showToast('❌ Ошибка экспорта: ' + e.message);
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = '📦 Экспорт данных (JSON)'; }
     }
 };
 
-// Удаление компании со всеми данными (только создатель)
-window.deleteCompany = async () => {
-    const companyId = document.getElementById('editCompanyId').value;
-    const raw = allCompanies.find(x => x.id === companyId);
-    if (!raw) return;
-    const c = normalizeCompany(raw);
+// ============================================
+// МОДАЛКА: ПОДТВЕРЖДЕНИЕ УДАЛЕНИЕ КОМПАНИИ
+// ============================================
+let deleteConfirmState = { companyId: null, companyName: '' };
 
-    const typed = prompt(
-        `⚠️ УДАЛЕНИЕ КОМПАНИИ «${c.name}»\n\n` +
-        `Будут удалены: сотрудники, недели, отметки, запросы, авансы, расписания и профили админов.\n` +
-        `Это действие НЕОБРАТИМО. Рекомендуем сначала сделать экспорт.\n\n` +
-        `Введите название компании для подтверждения:`
-    );
-    if (typed === null) return;
-    if (typed.trim() !== c.name) {
-        alert('Название не совпало. Удаление отменено.');
+window.openDeleteConfirm = (companyId) => {
+    const cid = companyId || document.getElementById('editCompanyId')?.value;
+    const raw = allCompanies.find(x => x.id === cid);
+    const c = normalizeCompany(raw || { id: cid });
+    deleteConfirmState = { companyId: cid, companyName: c.name || '' };
+    document.getElementById('deleteConfirmTitle').textContent = '⚠️ Удалить компанию?';
+    document.getElementById('deleteConfirmText').innerHTML =
+        `Будут удалены все данные компании <b>${escapeHtml(c.name || cid)}</b>: сотрудники, недели, отметки, запросы, авансы, расписания и профили админов.<br>` +
+        `Это действие <b style="color:var(--red)">НЕОБРАТИМО</b>. Рекомендуем сначала сделать экспорт.`;
+    const inp = document.getElementById('deleteConfirmInput');
+    if (inp) inp.value = '';
+    const modal = document.getElementById('deleteConfirmModal');
+    if (modal) modal.classList.add('active');
+};
+
+window.closeDeleteConfirm = () => {
+    const modal = document.getElementById('deleteConfirmModal');
+    if (modal) modal.classList.remove('active');
+};
+
+// ============================================
+// УДАЛЕНИЕ КОМПАНИИ СО ВСЕМИ ДАННЫМИ (только создатель)
+// ============================================
+window.confirmDeleteCompany = async () => {
+    const companyId = deleteConfirmState.companyId;
+    const typed = (document.getElementById('deleteConfirmInput')?.value || '').trim();
+    const raw = allCompanies.find(x => x.id === companyId);
+    const c = normalizeCompany(raw || { id: companyId });
+
+    if (typed !== (c.name || '')) {
+        showToast('❌ Название не совпало. Удаление отменено.');
         return;
     }
 
-    const btn = document.querySelector('.danger-zone .btn-danger');
+    const btn = document.querySelector('#deleteConfirmModal .btn-danger');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Удаление...'; }
 
     const collections = [
@@ -545,17 +629,178 @@ window.deleteCompany = async () => {
         }
 
         await deleteDoc(doc(db, 'companies', companyId));
-        alert('✅ Компания и её данные удалены.');
-        document.getElementById('settingsModal').classList.remove('active');
+        showToast('✅ Компания и её данные удалены.');
+        document.getElementById('settingsModal')?.classList.remove('active');
+        document.getElementById('deleteConfirmModal')?.classList.remove('active');
         await loadData();
     } catch (e) {
-        alert('Ошибка удаления: ' + e.message);
-        if (btn) { btn.disabled = false; btn.textContent = '🗑️ Удалить компанию'; }
+        showToast('❌ Ошибка удаления: ' + e.message);
+        if (btn) { btn.disabled = false; btn.textContent = '🗑️ Удалить'; }
     }
 };
 
-function showToast(message) {
-    // Лёгкий тост без внешних зависимостей
+document.getElementById('deleteConfirmCancelBtn')?.addEventListener('click', () => window.closeDeleteConfirm());
+document.getElementById('deleteConfirmBtn')?.addEventListener('click', async () => { await window.confirmDeleteCompany(); });
+
+// ============================================
+// МОДАЛКА: СОТРУДНИКИ КОМПАНИИ + НАСТРОЙКИ СОТРУДНИКА
+// ============================================
+let empModalState = { mode: 'list', companyId: null, employeeId: null };
+
+window.closeEmpModal = () => {
+    const modal = document.getElementById('empModal');
+    if (modal) modal.classList.remove('active');
+};
+
+// Открыть админ-панель конкретной компании (создатель → глобальный админ всех)
+window.openCompanyAdmin = (companyId) => {
+    if (!companyId) return;
+    window.location.href = `admin-dashboard.html?company=${encodeURIComponent(companyId)}`;
+};
+
+// Открыть список сотрудников конкретной компании (только свою тенанту!)
+window.openCompanyEmployees = async (companyId, companyName) => {
+    if (!companyId) return;
+    document.getElementById('empModal').classList.add('active');
+    document.getElementById('empModalCompanyId').value = companyId;
+    document.getElementById('empModalTitle').textContent = '👥 Сотрудники компании';
+    document.getElementById('empModalSub').textContent = companyName ? `Компания: ${companyName}` : `ID: ${companyId}`;
+    const content = document.getElementById('empModalContent');
+    const saveBtn = document.getElementById('empModalSaveBtn');
+    const closeBtn = document.getElementById('empModalCloseBtn');
+    if (saveBtn) saveBtn.style.display = 'none';
+    if (closeBtn) closeBtn.style.display = 'block';
+
+    content.innerHTML = '<div style="text-align:center; color:var(--mut); padding:20px;">Загрузка сотрудников...</div>';
+
+    try {
+        // ★ Запрос ТОЛЬКО по companyId — сотрудники чужой компании здесь не появятся
+        const snap = await getDocs(query(collection(db, 'salaryEmployees'), where('companyId', '==', companyId)));
+        const listEl = document.getElementById('empModalContent');
+        if (snap.empty) {
+            listEl.innerHTML = '<div style="text-align:center; color:var(--mut); padding:20px;">В этой компании пока нет сотрудников.</div>';
+            return;
+        }
+        listEl.innerHTML = snap.docs.map(d => {
+            const emp = { id: d.id, ...d.data() };
+            return `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--line);">
+                <div>
+                    <div style="font-weight:700; color:var(--txt);">${escapeHtml(emp.name || 'Без имени')}</div>
+                    <div style="font-size:.75rem; color:var(--mut);">${escapeHtml(emp.phone || 'Нет телефона')} · PIN: ${escapeHtml(emp.pin || '—')} · ${escapeHtml(emp.adminEmail || '')}</div>
+                </div>
+                <button onclick="window.openCreatorEmployeeSettings('${emp.id}', '${companyId}')" class="btn btn-ghost" style="padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); cursor:pointer; font-size:.8rem; font-weight:700;">⚙️ Настройки</button>
+            </div>
+            `;
+        }).join('');
+    } catch (e) {
+        document.getElementById('empModalContent').innerHTML = `<div style="text-align:center; color:var(--red); padding:20px;">❌ Ошибка загрузки: ${escapeHtml(e.message)}</div>`;
+    }
+};
+
+// Открыть настройки конкретного сотрудника (через панель создателя)
+window.openCreatorEmployeeSettings = async (employeeId, companyId) => {
+    empModalState = { mode: 'settings', companyId, employeeId };
+    document.getElementById('empModal').classList.add('active');
+    document.getElementById('empModalTitle').textContent = '⚙️ Настройки сотрудника';
+    document.getElementById('empModalSub').textContent = 'Ставки и параметры расчёта';
+    const content = document.getElementById('empModalContent');
+    const saveBtn = document.getElementById('empModalSaveBtn');
+    const closeBtn = document.getElementById('empModalCloseBtn');
+    if (saveBtn) saveBtn.style.display = 'block';
+    if (closeBtn) closeBtn.style.display = 'block';
+
+    content.innerHTML = '<div style="text-align:center; color:var(--mut); padding:20px;">Загрузка...</div>';
+
+    try {
+        const empDoc = await getDoc(doc(db, 'salaryEmployees', employeeId));
+        const empData = empDoc.exists() ? empDoc.data() : {};
+        const settingsDoc = await getDoc(doc(db, 'salarySettings', employeeId));
+        const s = settingsDoc.exists() ? settingsDoc.data() : {};
+
+        const base = { payType: 'daily', hourlyRate: 0, minHours: 1, rDay: 3000, rExtra: 3500, rOt1: 400, rOt2: 800, otLimit: 5, hpd: 8, sundayBonusEnabled: false, sundayBonusAmount: 1000 };
+        const pick = (key, fallback) => (s[key] !== undefined && s[key] !== null && s[key] !== '') ? s[key] : fallback;
+
+        const compRaw = allCompanies.find(c => c.id === companyId) || { id: companyId };
+        const comp = normalizeCompany(compRaw);
+        const currency = comp.structure?.currency || comp.finance?.currency || '₽';
+
+        const sundayChecked = s.sundayBonusEnabled === true || pick('sundayBonusEnabled', base.sundayBonusEnabled) === true;
+
+        document.getElementById('empModalContent').innerHTML = `
+            <div style="font-size:0.8rem; color:var(--mut); margin-bottom:12px;">
+                Сотрудник: <b style="color:var(--txt);">${escapeHtml(empData.name || employeeId)}</b>
+                ${empData.phone ? `<span>· 📱 ${escapeHtml(empData.phone)}</span>` : ''}
+            </div>
+            <div class="settings-grid">
+                <div class="field"><label>Тип оплаты</label><select id="set_payType"><option value="daily">По дням (оклад)</option><option value="hourly">Почасовая</option></select></div>
+                <div class="field"><label>Ставка в час (${currency})</label><input type="number" id="set_hourlyRate" value="${pick('hourlyRate', base.hourlyRate)}" step="50" min="0"></div>
+                <div class="field"><label>Мин. часов к оплате</label><input type="number" id="set_minHours" value="${pick('minHours', base.minHours)}" step="0.5" min="0"></div>
+                <div class="field"><label>Базовая ставка (день 1-5), ${currency}</label><input type="number" id="set_rDay" value="${pick('rDay', base.rDay)}" step="100" min="0"></div>
+                <div class="field"><label>Повышенная ставка (день 6-7), ${currency}</label><input type="number" id="set_rExtra" value="${pick('rExtra', base.rExtra)}" step="100" min="0"></div>
+                <div class="field"><label>Переработка (до лимита), ${currency}/ч</label><input type="number" id="set_rOt1" value="${pick('rOt1', base.rOt1)}" step="50" min="0"></div>
+                <div class="field"><label>Переработка (сверх лимита), ${currency}/ч</label><input type="number" id="set_rOt2" value="${pick('rOt2', base.rOt2)}" step="50" min="0"></div>
+                <div class="field"><label>Лимит дешевой переработки, ч</label><input type="number" id="set_otLimit" value="${pick('otLimit', base.otLimit)}" step="0.5" min="0" max="24"></div>
+                <div class="field"><label>Норма часов в день (HPD)</label><input type="number" id="set_hpd" value="${pick('hpd', base.hpd)}" step="0.5" min="0" max="24"></div>
+            </div>
+            <div style="border-top:1px solid var(--line); margin-top:12px; padding-top:12px;">
+                <div style="font-size:.75rem; color:var(--mut); font-weight:600; margin-bottom:8px; text-transform:uppercase; letter-spacing:.05em;">🌟 Надбавка за работу в воскресенье</div>
+                <div class="field" style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                    <input type="checkbox" id="set_sundayBonusEnabled" ${sundayChecked ? 'checked' : ''} style="width:auto; cursor:pointer; transform:scale(1.3);">
+                    <label for="set_sundayBonusEnabled" style="cursor:pointer; font-size:.9rem; color:var(--txt); margin:0;">Включить надбавку за воскресенье</label>
+                </div>
+                <div class="field">
+                    <label>Сумма надбавки, ${currency}</label>
+                    <input type="number" id="set_sundayBonusAmount" value="${pick('sundayBonusAmount', base.sundayBonusAmount)}" step="100" min="0">
+                </div>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <label>PIN-код сотрудника</label>
+                <input type="text" id="set_pin" value="${empData.pin || ''}" maxlength="6" inputmode="numeric">
+            </div>
+        `;
+
+        // Заполняем тип оплаты и ставки из сохранённых настроек
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('set_payType', pick('payType', base.payType));
+        setVal('set_hourlyRate', pick('hourlyRate', base.hourlyRate));
+        setVal('set_minHours', pick('minHours', base.minHours));
+    } catch (e) {
+        document.getElementById('empModalContent').innerHTML = `<div style="text-align:center; color:var(--red); padding:20px;">❌ Ошибка загрузки: ${escapeHtml(e.message)}</div>`;
+    }
+};
+
+window.saveCreatorEmployeeSettings = async () => {
+    const employeeId = empModalState.employeeId;
+    const companyId = empModalState.companyId;
+    if (!employeeId) return;
+    const data = {
+        payType: document.getElementById('set_payType')?.value || 'daily',
+        hourlyRate: parseFloat(document.getElementById('set_hourlyRate')?.value) || 0,
+        minHours: parseFloat(document.getElementById('set_minHours')?.value) || 1,
+        rDay: parseFloat(document.getElementById('set_rDay')?.value) || 3000,
+        rExtra: parseFloat(document.getElementById('set_rExtra')?.value) || 3500,
+        rOt1: parseFloat(document.getElementById('set_rOt1')?.value) || 400,
+        rOt2: parseFloat(document.getElementById('set_rOt2')?.value) || 800,
+        otLimit: parseFloat(document.getElementById('set_otLimit')?.value) || 5,
+        hpd: parseFloat(document.getElementById('set_hpd')?.value) || 8,
+        sundayBonusEnabled: document.getElementById('set_sundayBonusEnabled')?.checked || false,
+        sundayBonusAmount: parseFloat(document.getElementById('set_sundayBonusAmount')?.value) || 1000,
+        updatedAt: new Date().toISOString()
+    };
+    try {
+        await setDoc(doc(db, 'salarySettings', employeeId), { companyId, ...data }, { merge: true });
+        const pin = document.getElementById('set_pin')?.value.trim() || '';
+        if (pin) await updateDoc(doc(db, 'salaryEmployees', employeeId), { pin });
+        window.closeEmpModal();
+        showToast('✅ Настройки сотрудника сохранены');
+    } catch (e) {
+        showToast('❌ Ошибка сохранения настроек: ' + e.message, true);
+    }
+};
+
+function showToast(message, isError = false) {
+    // Лёгкий красивый тост без внешних зависимостей
     let el = document.getElementById('creatorToast');
     if (!el) {
         el = document.createElement('div');
@@ -564,9 +809,12 @@ function showToast(message) {
         document.body.appendChild(el);
     }
     el.textContent = message;
+    el.style.background = isError ? 'rgba(229,72,77,.18)' : 'var(--card)';
+    el.style.color = isError ? 'var(--red)' : 'var(--txt)';
+    el.style.borderColor = isError ? 'rgba(229,72,77,.5)' : 'var(--line)';
     el.style.opacity = '1';
     clearTimeout(el._t);
-    el._t = setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; }, 2200);
+    el._t = setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; }, 2600);
 }
 
 // Открытие модалки добавления админа
@@ -626,13 +874,15 @@ document.getElementById('createAdminBtn').onclick = async () => {
     const companyId = document.getElementById('adminCompanyId').value;
 
     if (!email || password.length < 6) {
-        return alert('Заполните email и пароль (от 6 символов)');
+        showToast('❌ Заполните email и пароль (от 6 символов)');
+        return;
     }
 
     const maxAdmins = normalizeCompany(allCompanies.find(x => x.id === companyId) || {}).limits.maxAdmins;
     const adminsNow = allAdmins.filter(a => a.companyId === companyId).length;
     if (maxAdmins > 0 && adminsNow >= maxAdmins) {
-        return alert(`⛔ Достигнут лимит администраторов (${maxAdmins}). Удалите лишнего или увеличьте лимит в настройках компании.`);
+        showToast(`⛔ Достигнут лимит администраторов (${maxAdmins}). Удалите лишнего или увеличьте лимит в настройках компании.`);
+        return;
     }
 
     const btn = document.getElementById('createAdminBtn');
@@ -660,16 +910,16 @@ document.getElementById('createAdminBtn').onclick = async () => {
             createdAt: new Date().toISOString()
         });
 
-        alert(`✅ Админ ${email} создан!`);
+        showToast(`✅ Админ ${email} создан!`);
         document.getElementById('adminModal').classList.remove('active');
         loadData();
     } catch (error) {
         if (error.code === 'auth/email-already-in-use') {
-            alert('⚠️ Этот email уже зарегистрирован в системе!\n\nПереключаю на вкладку "Существующий". Вам нужно ввести UID этого пользователя из Firebase Console.');
+            showToast('⚠️ Этот email уже зарегистрирован в системе! Переключаю на вкладку «Существующий».', true);
             window.switchAdminTab('link');
             document.getElementById('existingAdminEmail').value = email;
         } else {
-            alert('Ошибка: ' + error.message);
+            showToast('❌ Ошибка: ' + error.message, true);
         }
     } finally {
         // ★ Всегда удаляем временное приложение, даже если создание упало.
@@ -705,13 +955,14 @@ document.getElementById('linkAdminBtn').onclick = async () => {
     const email = document.getElementById('existingAdminEmail').value.trim();
     const companyId = document.getElementById('adminCompanyId').value;
 
-    if (!uid || !email) return alert('Заполните UID и Email');
+    if (!uid || !email) { showToast('❌ Заполните UID и Email'); return; }
 
     const maxAdmins = normalizeCompany(allCompanies.find(x => x.id === companyId) || {}).limits.maxAdmins;
     const adminsNow = allAdmins.filter(a => a.companyId === companyId).length;
     const already = allAdmins.find(a => a.id === uid);
     if (!already && maxAdmins > 0 && adminsNow >= maxAdmins) {
-        return alert(`⛔ Достигнут лимит администраторов (${maxAdmins}). Удалите лишнего или увеличьте лимит в настройках компании.`);
+        showToast(`⛔ Достигнут лимит администраторов (${maxAdmins}). Удалите лишнего или увеличьте лимит в настройках компании.`);
+        return;
     }
 
     const btn = document.getElementById('linkAdminBtn');
@@ -725,11 +976,11 @@ document.getElementById('linkAdminBtn').onclick = async () => {
             createdAt: new Date().toISOString()
         }, { merge: true });
 
-        alert(`✅ Пользователь ${email} успешно привязан к компании!`);
+        showToast(`✅ Пользователь ${email} успешно привязан к компании!`);
         document.getElementById('adminModal').classList.remove('active');
         loadData();
     } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('❌ Ошибка: ' + e.message, true);
     } finally {
         btn.disabled = false; btn.textContent = '🔗 Привязать к компании';
     }
@@ -740,7 +991,8 @@ window.removeAdmin = async (uid) => {
     const admin = allAdmins.find(a => a.id === uid);
     if (!admin) return;
     if (admin.role === 'creator') {
-        return alert('⛔ Нельзя удалить профиль создателя системы.');
+        showToast('⛔ Нельзя удалить профиль создателя системы.', true);
+        return;
     }
     if (!confirm(`Удалить админа ${admin.email} из компании?\n\nДоступ в админку будет закрыт. Аккаунт Firebase Auth останется — его можно привязать снова по UID.`)) return;
 
@@ -751,6 +1003,6 @@ window.removeAdmin = async (uid) => {
         window.openAdminModal(companyId);
         await loadData();
     } catch (e) {
-        alert('Ошибка удаления админа: ' + e.message);
+        showToast('❌ Ошибка удаления админа: ' + e.message, true);
     }
 };

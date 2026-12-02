@@ -33,6 +33,8 @@ if (!EMPLOYEE_ID) {
 let currentWeekOffset = 0;
 let currentData = null;
 let employeeName = 'Сотрудник';
+let employeeCompanyId = null; // ★ Компания сотрудника — сужает все запросы
+let employeeBlockedByCompany = false; // ★ Deep-link с чужой компанией → блокировка
 let allAttendance = {};  // ключ 'YYYY-MM-DD' → [logs]
 let settings = { 
     rDay: 3000, 
@@ -96,6 +98,21 @@ async function loadEmployeeInfo() {
         if (d.exists()) {
             const data = d.data();
             employeeName = data.name || 'Сотрудник';
+            employeeCompanyId = data.companyId || null; // ★ Сфокусируем запросы на свою компанию
+
+            // ★ Deep-link с указанием чужой компании → блокируем просмотр
+            const preCompanyId = urlParams.get('company');
+            if (preCompanyId && employeeCompanyId && preCompanyId !== employeeCompanyId) {
+                employeeBlockedByCompany = true;
+                document.body.innerHTML = `
+                    <div style="max-width:520px;margin:90px auto;text-align:center;padding:40px;border:1px solid rgba(229,72,77,.4);border-radius:16px;background:rgba(229,72,77,.06);">
+                        <div style="font-size:3rem;">⛔</div>
+                        <h2 style="color:var(--red);margin:14px 0;">Сотрудник не относится к этой компании</h2>
+                        <p style="color:var(--mut);line-height:1.6;">Доступ к данным сотрудника другого тенанта запрещён.</p>
+                    </div>`;
+                return;
+            }
+
             const badge = document.getElementById('userBadge');
             const nameEl = document.getElementById('userName');
             const avatarEl = document.getElementById('userAvatar');
@@ -137,7 +154,10 @@ async function loadSettings() {
 
 async function loadAttendance() {
     try {
-        const q = query(collection(db, 'attendance'), where('employeeId', '==', EMPLOYEE_ID));
+        // ★ Запрос отметок только внутри компании сотрудника (защита от межкомпанийских данных)
+        const q = employeeCompanyId
+            ? query(collection(db, 'attendance'), where('employeeId', '==', EMPLOYEE_ID), where('companyId', '==', employeeCompanyId))
+            : query(collection(db, 'attendance'), where('employeeId', '==', EMPLOYEE_ID));
         const snap = await getDocs(q);
         allAttendance = {};
         snap.forEach(d => {
@@ -157,7 +177,10 @@ async function loadWeekFromDB(weekKey) {
     try {
         const d = await getDoc(doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`));
         if (!d.exists()) return null;
-        return { id: d.id, ...d.data() };
+        const data = d.data();
+        // ★ Неделя из чужой компании не должна подставляться
+        if (employeeCompanyId && data.companyId && data.companyId !== employeeCompanyId) return null;
+        return { id: d.id, ...data };
     } catch (e) { return null; }
 }
 
@@ -544,7 +567,7 @@ async function renderEmployeeFinance() {
 
 function updateStatsLink() {
     const el = document.getElementById('statsLink');
-    if (el && EMPLOYEE_ID) el.href = `employee-stats.html?id=${EMPLOYEE_ID}`;
+    if (el && EMPLOYEE_ID) el.href = `employee-stats.html?id=${EMPLOYEE_ID}${employeeCompanyId ? '&company=' + employeeCompanyId : ''}`;
 }
 
 // ============================================
@@ -562,6 +585,7 @@ async function refreshWeek() {
 async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
     await loadEmployeeInfo();
+    if (employeeBlockedByCompany) return; // ★ Данные чужой компании не грузим
     await loadSettings();
     await loadAttendance();
     buildUI();

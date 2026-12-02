@@ -53,6 +53,14 @@ onAuthStateChanged(auth, async (user) => {
             const profileSnap = await getDoc(doc(db, 'adminUsers', user.uid));
             if (profileSnap.exists()) {
                 currentCompanyId = profileSnap.data().companyId;
+                // ★ Создатель может открыть панель конкретной компании через ?company=ID
+                // (например, из карточки компании в панели Создателя). Обычный админ
+                // не может переключиться на чужую компанию через URL.
+                const requestedCompany = new URLSearchParams(window.location.search).get('company');
+                const role = profileSnap.data().role;
+                if (requestedCompany && (role === 'creator' || requestedCompany === currentCompanyId)) {
+                    currentCompanyId = requestedCompany;
+                }
             } else {
                 alert('⛔ У вас нет профиля. Обратитесь к Создателю.');
                 await signOut(auth);
@@ -163,7 +171,7 @@ function loadEmployees() {
             const emp = { id: doc.id, ...doc.data() };
             const baseUrl = window.location.origin + window.location.pathname.replace(/\/[^\/]*$/, '/');
             // ★★★ ССЫЛКА ТЕПЕРЬ НА employee-view.html ★★★
-            const employeeLink = baseUrl + 'employee-view.html?id=' + emp.id;
+            const employeeLink = baseUrl + 'employee-view.html?id=' + emp.id + (emp.companyId ? '&company=' + emp.companyId : '');
 
             const card = document.createElement('div');
             card.className = 'employee-card';
@@ -182,11 +190,11 @@ function loadEmployees() {
                 </div>
                 <div class="emp-actions">
                     <button class="btn-copy-link" data-link="${employeeLink}">📋 Ссылка</button>
-                    <button class="btn-checkin" data-id="${emp.id}" data-link="${baseUrl}checkin.html?employee=${emp.id}">🕐 Check-in</button>
+                    <button class="btn-checkin" data-id="${emp.id}" data-link="${baseUrl}checkin.html?employee=${emp.id}&company=${emp.companyId || ''}">🕐 Check-in</button>
                     <button class="btn-delete" onclick="window.deleteEmployee('${emp.id}')">🗑️</button>
                 </div>
                 <div class="link-hint">${employeeLink}</div>
-                <div class="link-hint" id="checkinHint_${emp.id}">${baseUrl}checkin.html?employee=${emp.id}</div>
+                <div class="link-hint" id="checkinHint_${emp.id}">${baseUrl}checkin.html?employee=${emp.id}&company=${emp.companyId || ''}</div>
             `;
             container.appendChild(card);
 
@@ -373,6 +381,13 @@ if (addBtn) {
         }
         if (!auth.currentUser) {
             showNotification('❌ Вы не авторизованы!', true);
+            return;
+        }
+
+        // ★ Без компании сотрудника создавать нельзя — иначе получится
+        // «сирота» без companyId, который не виден ни одной компании.
+        if (!currentCompanyId) {
+            showNotification('❌ У вас не назначена компания. Создание сотрудника недоступно — обратитесь к Создателю.', true);
             return;
         }
 

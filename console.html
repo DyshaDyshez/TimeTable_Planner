@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Консоль — Сотрудники и админы</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body {
+            min-height: 100vh;
+            background: radial-gradient(1100px 620px at 88% -10%, rgba(255,181,46,.13), transparent 60%),
+                        radial-gradient(900px 700px at -12% 108%, rgba(62,207,168,.10), transparent 60%),
+                        linear-gradient(180deg,var(--bg2),var(--bg) 60%);
+            font-family: var(--body);
+            margin: 0;
+            padding: 24px 16px;
+        }
+        .wrap { max-width: 1100px; margin: 0 auto; }
+        h1 { font-family: var(--display); color: var(--amber); font-weight: 400; margin: 0 0 6px; }
+        .sub { color: var(--mut); font-size: .85rem; margin-bottom: 20px; }
+        .toolbar { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+        .toolbar input, .toolbar select {
+            padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line);
+            background: var(--bg2); color: var(--txt); font-family: var(--body); font-size: .9rem;
+        }
+        .toolbar input { flex: 1 1 260px; }
+        table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+        th, td { padding: 12px 14px; text-align: left; font-size: .85rem; border-bottom: 1px solid var(--line); }
+        th { background: rgba(255,181,46,.06); color: var(--mut); font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; }
+        tr:last-child td { border-bottom: none; }
+        td { color: var(--txt); }
+        .muted { color: var(--mut); }
+        .pill { font-size: .65rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--mut); text-transform: uppercase; }
+        .error-text { color: var(--red); padding: 20px; text-align: center; }
+        .empty { color: var(--mut); text-align: center; padding: 30px; }
+        .mono { font-family: var(--mono, monospace); }
+        .assign-btn {
+            padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,181,46,.6);
+            background: rgba(255,181,46,.12); color: var(--amber); font-weight: 700; cursor: pointer; font-size: .75rem;
+            white-space: nowrap;
+        }
+        .assign-btn:hover { background: var(--amber); color: #241d10; }
+        .modal-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,.8); backdrop-filter: blur(4px);
+            display: none; align-items: center; justify-content: center; z-index: 2000; padding: 20px;
+        }
+        .modal-overlay.active { display: flex; }
+        .modal-box {
+            background: var(--card); width: 100%; max-width: 440px; border-radius: 16px;
+            padding: 26px; border: 1px solid var(--line); position: relative;
+        }
+        .modal-box h2 { margin: 0 0 6px; color: var(--amber); font-size: 1.15rem; }
+        .modal-box p { color: var(--mut); font-size: .85rem; margin: 0 0 16px; }
+        .modal-box select {
+            width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line);
+            background: var(--bg2); color: var(--txt); font-family: var(--body); font-size: .9rem; margin-bottom: 18px;
+        }
+        .modal-actions { display: flex; gap: 10px; }
+        .modal-actions button {
+            flex: 1; padding: 12px; border-radius: 10px; font-weight: 700; cursor: pointer; border: 1px solid var(--line);
+        }
+        .modal-actions .cancel { background: var(--line); color: var(--txt); }
+        .modal-actions .save { background: var(--amber); color: #241d10; border: none; }
+        .modal-actions .save:disabled { opacity: .5; cursor: default; }
+        #consoleToast {
+            position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+            background: var(--card); color: var(--txt); border: 1px solid var(--line);
+            border-radius: 10px; padding: 12px 20px; z-index: 3000;
+            box-shadow: 0 8px 24px rgba(0,0,0,.4); font-weight: 600;
+            opacity: 0; pointer-events: none; transition: opacity .25s;
+        }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <h1>📋 Консоль — Сотрудники и админы</h1>
+        <div class="sub">Все сотрудники системы и администраторы, которым они принадлежат. Создатель может назначить компанию сотрудникам без компании.</div>
+
+        <div class="toolbar">
+            <input type="text" id="consoleSearch" placeholder="🔍 Поиск по имени / email / PIN / ID админа...">
+            <button class="btn" id="consoleRefreshBtn" style="background: var(--amber); color: #241d10; border: none; padding: 10px 20px; border-radius: 10px; font-weight: bold; cursor: pointer;">🔄 Обновить</button>
+        </div>
+        <div id="consoleError" class="error-text" style="display:none;">❌ Ошибка загрузки. Проверьте подключение к Firebase.</div>
+        <table id="consoleTable" style="display:none;">
+            <thead>
+                <tr>
+                    <th>Сотрудник</th>
+                    <th>Компания</th>
+                    <th>Админ</th>
+                    <th>PIN</th>
+                    <th>Создан</th>
+                    <th id="consoleActionHead" style="display:none;">Действие</th>
+                </tr>
+            </thead>
+            <tbody id="consoleBody"></tbody>
+        </table>
+        <div id="consoleEmpty" class="empty" style="display:none;">Нет сотрудников.</div>
+    </div>
+
+    <!-- Модалка назначения компании -->
+    <div class="modal-overlay" id="assignModal">
+        <div class="modal-box">
+            <h2>🏢 Назначить компанию</h2>
+            <p id="assignModalSub">Выберите компанию для сотрудника.</p>
+            <select id="assignCompanySelect"></select>
+            <div class="modal-actions">
+                <button class="cancel" id="assignCancelBtn">Отмена</button>
+                <button class="save" id="assignSaveBtn">💾 Сохранить</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="consoleToast"></div>
+
+    <script type="module">
+        import { firebaseConfig } from './config.js';
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getFirestore, collection, getDocs, query, where, doc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+        import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        const companiesCache = new Map();
+        const adminsCache = new Map();
+        let currentUser = null;
+        let currentAdmin = null;
+        let isCreatorUser = false;
+        let assignEmployeeId = null;
+
+        function escapeHtml(value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function showToast(message, isError = false) {
+            const el = document.getElementById('consoleToast');
+            if (!el) return;
+            el.textContent = message;
+            el.style.color = isError ? 'var(--red)' : 'var(--txt)';
+            el.style.borderColor = isError ? 'rgba(229,72,77,.5)' : 'var(--line)';
+            el.style.opacity = '1';
+            clearTimeout(el._t);
+            el._t = setTimeout(() => { el.style.opacity = '0'; }, 3200);
+        }
+
+        async function run() {
+            const errorEl = document.getElementById('consoleError');
+            const table = document.getElementById('consoleTable');
+            const empty = document.getElementById('consoleEmpty');
+            const body = document.getElementById('consoleBody');
+            errorEl.style.display = 'none';
+
+            const showError = (msg) => { errorEl.style.display = 'block'; errorEl.textContent = msg; };
+
+            try {
+                if (!currentUser) {
+                    showError('❌ Не авторизован. Откройте страницу через панель создателя или админа.');
+                    return;
+                }
+                const adminSnap = await getDoc(doc(db, 'adminUsers', currentUser.uid));
+                currentAdmin = adminSnap.exists() ? adminSnap.data() : null;
+                isCreatorUser = currentAdmin?.role === 'creator';
+
+                const employees = [];
+                const defaultAdminEmail = currentAdmin?.email || '—';
+                const defaultAdminRole = currentAdmin?.role || '';
+
+                if (isCreatorUser) {
+                    const [compSnap, empSnap, admSnap] = await Promise.all([
+                        getDocs(collection(db, 'companies')),
+                        getDocs(collection(db, 'salaryEmployees')),
+                        getDocs(collection(db, 'adminUsers'))
+                    ]);
+                    compSnap.forEach(d => companiesCache.set(d.id, { id: d.id, ...d.data() }));
+                    admSnap.forEach(d => adminsCache.set(d.id, { id: d.id, ...d.data() }));
+                    empSnap.docs.forEach(d => employees.push({ id: d.id, ...d.data() }));
+                } else {
+                    const companyId = currentAdmin?.companyId;
+                    if (!companyId) {
+                        table.style.display = 'none';
+                        empty.style.display = 'block';
+                        empty.textContent = 'У вас нет компании.';
+                        return;
+                    }
+                    const empQ = query(collection(db, 'salaryEmployees'), where('companyId', '==', companyId));
+                    const empSnap = await getDocs(empQ);
+                    const compSnap = await getDoc(doc(db, 'companies', companyId));
+                    companiesCache.set(companyId, { id: companyId, ...compSnap.data() });
+                    empSnap.docs.forEach(d => employees.push({ id: d.id, ...d.data() }));
+                }
+
+                const rows = employees.map(e => {
+                    const actualCompanyId = e.companyId || '';
+                    const admin = adminsCache.get(e.adminId) || null;
+                    return {
+                        id: e.id,
+                        name: e.name || 'Без имени',
+                        phone: e.phone || '—',
+                        pin: e.pin || '—',
+                        companyId: actualCompanyId,
+                        companyName: companiesCache.get(actualCompanyId)?.name || (actualCompanyId ? actualCompanyId : '—'),
+                        adminId: e.adminId || '',
+                        adminEmail: admin?.email || e.adminEmail || defaultAdminEmail,
+                        adminRole: admin?.role || defaultAdminRole,
+                        createdAt: e.createdAt || ''
+                    };
+                });
+
+                const q = (document.getElementById('consoleSearch').value || '').trim().toLowerCase();
+                const filtered = q ? rows.filter(r => [
+                    r.name, r.phone, r.pin, r.adminEmail, r.companyName, r.id, r.adminId
+                ].some(v => String(v || '').toLowerCase().includes(q))) : rows;
+
+                const actionHead = document.getElementById('consoleActionHead');
+                if (actionHead) actionHead.style.display = isCreatorUser ? 'table-cell' : 'none';
+
+                if (filtered.length === 0) {
+                    table.style.display = 'none';
+                    empty.style.display = 'block';
+                    empty.textContent = rows.length === 0 ? 'Нет сотрудников.' : 'Ничего не найдено по запросу.';
+                    return;
+                }
+
+                table.style.display = 'table';
+                empty.style.display = 'none';
+                body.innerHTML = filtered.map(r => {
+                    const needsAssign = isCreatorUser && !r.companyId;
+                    const actionCell = isCreatorUser
+                        ? `<td>${needsAssign
+                            ? `<button class="assign-btn" data-assign-id="${escapeHtml(r.id)}" data-assign-name="${escapeHtml(r.name)}">🏢 Назначить</button>`
+                            : '<span class="muted">—</span>'}</td>`
+                        : '';
+                    return `
+                    <tr>
+                        <td><b>${escapeHtml(r.name)}</b></td>
+                        <td>${r.companyId ? escapeHtml(r.companyName) : '<span style="color:var(--red);">— без компании</span>'}</td>
+                        <td>${escapeHtml(r.adminEmail)} <span class="pill">${escapeHtml(r.adminRole)}</span></td>
+                        <td class="mono">${escapeHtml(r.pin)}</td>
+                        <td class="muted">${escapeHtml(r.createdAt)}</td>
+                        ${actionCell}
+                    </tr>`;
+                }).join('');
+            } catch (e) {
+                showError('❌ Ошибка: ' + (e.message || e));
+            }
+        }
+
+        // ★ Делегирование: кнопка «Назначить» в строках сотрудников без компании
+        document.getElementById('consoleBody').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-assign-id]');
+            if (!btn) return;
+            openAssignModal(btn.dataset.assignId, btn.dataset.assignName);
+        });
+
+        function openAssignModal(employeeId, employeeName) {
+            assignEmployeeId = employeeId;
+            const select = document.getElementById('assignCompanySelect');
+            const companies = Array.from(companiesCache.values());
+            if (companies.length === 0) {
+                showToast('❌ Нет доступных компаний.', true);
+                return;
+            }
+            select.innerHTML = companies.map(c =>
+                `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || c.id)}</option>`
+            ).join('');
+            document.getElementById('assignModalSub').innerHTML =
+                `Сотрудник: <b style="color:var(--txt);">${escapeHtml(employeeName || employeeId)}</b>. Выберите компанию.`;
+            document.getElementById('assignModal').classList.add('active');
+        }
+
+        function closeAssignModal() {
+            document.getElementById('assignModal').classList.remove('active');
+            assignEmployeeId = null;
+        }
+
+        async function saveAssignCompany() {
+            if (!assignEmployeeId) return;
+            const companyId = document.getElementById('assignCompanySelect').value;
+            if (!companyId) { showToast('❌ Выберите компанию.', true); return; }
+            const btn = document.getElementById('assignSaveBtn');
+            btn.disabled = true; btn.textContent = '⏳ Сохранение...';
+            try {
+                await updateDoc(doc(db, 'salaryEmployees', assignEmployeeId), { companyId });
+                showToast('✅ Компания назначена сотруднику.');
+                closeAssignModal();
+                await run();
+            } catch (e) {
+                showToast('❌ Ошибка назначения: ' + (e.message || e), true);
+            } finally {
+                btn.disabled = false; btn.textContent = '💾 Сохранить';
+            }
+        }
+
+        document.getElementById('consoleRefreshBtn').addEventListener('click', run);
+        document.getElementById('consoleSearch').addEventListener('input', () => run());
+        document.getElementById('assignCancelBtn').addEventListener('click', closeAssignModal);
+        document.getElementById('assignSaveBtn').addEventListener('click', saveAssignCompany);
+        document.getElementById('assignModal').addEventListener('click', (e) => {
+            if (e.target === document.getElementById('assignModal')) closeAssignModal();
+        });
+
+        onAuthStateChanged(auth, (user) => { currentUser = user; run(); });
+        run();
+    </script>
+</body>
+</html>

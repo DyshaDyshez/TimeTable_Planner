@@ -49,6 +49,8 @@
         .btn-settings:hover { background: var(--amber); color: #000; }
         .btn-add-admin { background: rgba(62,207,168,.15); color: var(--teal); border: 1px solid var(--teal); }
         .btn-add-admin:hover { background: var(--teal); color: #000; }
+        .btn-employees { background: rgba(143,163,184,.12); color: var(--mut); border: 1px solid var(--line); }
+        .btn-employees:hover { background: var(--teal); color: #000; border-color: var(--teal); }
         
         /* Модалка */
         .modal-overlay { 
@@ -101,6 +103,13 @@
         .danger-zone h3 { color: var(--red); margin: 0 0 8px; font-size: 0.95rem; }
         .danger-zone p { color: var(--mut); font-size: 0.78rem; margin-bottom: 12px; }
         .danger-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        /* Экран входа (отдельная страница панели создателя) */
+        .creator-auth-screen { display: none; text-align: center; padding: 60px 20px; }
+        .creator-auth-screen.active { display: block; }
+        .creator-auth-box { max-width: 400px; margin: 0 auto; background: var(--card); padding: 30px; border-radius: 12px; border: 1px solid var(--line); }
+        .creator-auth-box input { width: 100%; padding: 12px; margin-bottom: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg2); color: var(--txt); }
+        .creator-auth-box button { width: 100%; padding: 12px; background: var(--amber); color: #241d10; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
+        .creator-auth-error { color: var(--red); margin-top: 10px; }
         .btn-danger { background: rgba(229,72,77,.15); color: var(--red); border: 1px solid var(--red); border-radius: 8px; padding: 9px 14px; cursor: pointer; font-weight: 700; font-size: 0.8rem; }
         .btn-danger:hover { background: var(--red); color: #fff; }
         .btn-warn { background: rgba(255,181,46,.15); color: var(--amber); border: 1px solid var(--amber); border-radius: 8px; padding: 9px 14px; cursor: pointer; font-weight: 700; font-size: 0.8rem; }
@@ -114,7 +123,19 @@
     </style>
 </head>
 <body>
-    <div class="wrap" style="max-width: 1200px; margin: 40px auto; padding: 0 20px;">
+    <!-- ЭКРАН ВХОДА: отдельная страница панели Создателя -->
+    <div class="creator-auth-screen" id="creatorAuthScreen">
+        <h1 style="color: var(--amber); margin-bottom: 30px;">👑 Панель <em>Создателя</em></h1>
+        <p style="color: var(--mut); margin-bottom: 25px;">Войдите, чтобы управлять компаниями</p>
+        <div class="creator-auth-box">
+            <input type="email" id="creatorLoginEmail" placeholder="Email" required>
+            <input type="password" id="creatorLoginPassword" placeholder="Пароль" required>
+            <button id="creatorLoginBtn">Войти</button>
+            <div id="creatorLoginError" class="creator-auth-error"></div>
+        </div>
+    </div>
+
+    <div class="wrap" id="creatorContent" style="max-width: 1200px; margin: 40px auto; padding: 0 20px;">
         <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px;">
             <div>
                 <h1 style="margin: 0; font-size: 2rem;">👑 Панель <em>Создателя</em></h1>
@@ -123,6 +144,8 @@
             <div style="display: flex; gap: 10px;">
                 <button onclick="window.location.href='migrate.html'" class="btn" style="background: var(--amber); color: #241d10; padding: 10px 20px; border-radius: 8px; cursor: pointer; border: none;">🛠️ Миграция companyId</button>
                 <button onclick="window.location.href='admin-dashboard.html'" class="btn" style="background: var(--line); color: var(--txt); padding: 10px 20px; border-radius: 8px; cursor: pointer; border: none;">В админку</button>
+                <button id="creatorLogoutBtn" class="btn" style="background: var(--line); color: var(--txt); padding: 10px 20px; border-radius: 8px; cursor: pointer; border: 1px solid var(--line);">🚪 Выйти</button>
+                <button onclick="window.location.href='console.html'" class="btn" style="background: var(--line); color: var(--txt); padding: 10px 20px; border-radius: 8px; cursor: pointer; border: 1px solid var(--line);">📋 Консоль</button>
             </div>
         </header>
 
@@ -217,7 +240,7 @@
                     <div class="danger-actions">
                         <button class="btn-warn" id="toggleSuspendBtn" onclick="window.toggleCompanyStatus()">⏸️ Приостановить</button>
                         <button class="btn-ghost2" onclick="window.exportCompanyData()">📦 Экспорт данных (JSON)</button>
-                        <button class="btn-danger" onclick="window.deleteCompany()">🗑️ Удалить компанию</button>
+                        <button class="btn-danger" onclick="window.openDeleteConfirm()">🗑️ Удалить компанию</button>
                     </div>
                 </div>
             </div>
@@ -479,6 +502,23 @@
         </div>
     </div>
 
+    <!-- МОДАЛКА: ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ КОМПАНИИ -->
+    <div class="modal-overlay" id="deleteConfirmModal">
+        <div class="modal-box" style="max-width: 480px;">
+            <button class="modal-close" onclick="window.closeDeleteConfirm()">✕</button>
+            <h2 id="deleteConfirmTitle">⚠️ Удалить компанию?</h2>
+            <p id="deleteConfirmText" style="color: var(--mut); font-size: 0.9rem; margin-top: 12px; line-height: 1.5;"></p>
+            <div class="field" style="margin-top: 18px;">
+                <label>Введите название компании для подтверждения</label>
+                <input type="text" id="deleteConfirmInput">
+            </div>
+            <div style="margin-top: 25px; display: flex; gap: 10px; border-top: 1px solid var(--line); padding-top: 20px; align-items: center;">
+                <button id="deleteConfirmCancelBtn" class="btn" style="flex: 1; padding: 14px; background: var(--line); color: var(--txt); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-weight: bold;">Отмена</button>
+                <button id="deleteConfirmBtn" class="btn-danger" style="flex: 1; padding: 14px; background: rgba(229,72,77,.15); color: var(--red); border: 1px solid var(--red); border-radius: 8px; cursor: pointer; font-weight: bold;">🗑️ Удалить</button>
+            </div>
+        </div>
+    </div>
+
     <!-- МОДАЛКА: ДОБАВИТЬ АДМИНА -->
     <div class="modal-overlay" id="adminModal">
         <div class="modal-box" style="max-width: 450px;">
@@ -524,6 +564,23 @@
             <h3 style="margin-top: 30px; margin-bottom: 10px; font-size: 1rem;">Текущие админы:</h3>
             <div class="admin-list" id="companyAdminsList">
                 Загрузка...
+            </div>
+        </div>
+    </div>
+
+    <!-- МОДАЛКА: СОТРУДНИКИ КОМПАНИИ / НАСТРОЙКИ СОТРУДНИКА -->
+    <div class="modal-overlay" id="empModal">
+        <div class="modal-box" style="max-width: 860px;">
+            <button class="modal-close" onclick="window.closeEmpModal()">✕</button>
+            <h2 id="empModalTitle">Сотрудники компании</h2>
+            <p id="empModalSub" style="color: var(--mut); font-size: 0.85rem; margin-top: 5px;"></p>
+            <input type="hidden" id="empModalCompanyId">
+            <div id="empModalContent">
+                <div style="text-align: center; color: var(--mut); padding: 20px;">Загрузка...</div>
+            </div>
+            <div style="margin-top: 25px; display: flex; gap: 10px; border-top: 1px solid var(--line); padding-top: 20px; align-items: center;">
+                <button id="empModalSaveBtn" style="display:none; flex: 1; padding: 14px; background: var(--amber); color: #000; border: none; border-radius: 8px; font-weight: bold; cursor: pointer;">💾 Сохранить</button>
+                <button id="empModalCloseBtn" onclick="window.closeEmpModal()" class="btn" style="flex: 1; padding: 14px; background: var(--line); color: var(--txt); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;">Закрыть</button>
             </div>
         </div>
     </div>

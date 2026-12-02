@@ -154,14 +154,27 @@ onAuthStateChanged(auth, async (user) => {
         }
 
         applyCompanyModules();
-        loadAllCompanies().then(() => {
+
+        // ★ Deep-link: ?company=<id> — открыть панель конкретной компании
+        // (например, из карточки компании в панели создателя). Только создатель
+        // может открыть чужую компанию; обычный админ остаётся в своей.
+        const preCompanyId = new URLSearchParams(window.location.search).get('company');
+        if (preCompanyId && currentUserRole === 'creator') {
+            await window.switchCompany(preCompanyId);
+            await loadAllCompanies();
             const sel = document.getElementById('companySwitch');
-            if (sel && currentUserRole === 'creator') {
-                sel.style.display = 'block';
-                sel.onchange = () => window.switchCompany(sel.value);
-            }
-        });
-        startListening();
+            if (sel) sel.value = preCompanyId;
+        } else {
+            loadAllCompanies().then(() => {
+                const sel = document.getElementById('companySwitch');
+                if (sel && currentUserRole === 'creator') {
+                    sel.style.display = 'block';
+                    sel.onchange = () => window.switchCompany(sel.value);
+                }
+            });
+        }
+        if (!preCompanyId) startListening();
+        updateBackLink();
     } catch (e) {
         console.error('❌ Ошибка:', e);
         alert('Ошибка доступа: ' + e.message);
@@ -395,6 +408,13 @@ async function loadAllCompanies() {
     } catch (e) { console.error('Не удалось загрузить список компаний:', e); }
 }
 
+// Обновляет ссылку «Назад» на панель зарплаты, сохраняя контекст компании
+function updateBackLink() {
+    const link = document.getElementById('backToSalaryLink');
+    if (!link) return;
+    link.href = 'index.html' + (currentCompanyId ? '?company=' + encodeURIComponent(currentCompanyId) : '');
+}
+
 // Переключение активной компании (доступно создателю)
 window.switchCompany = async (companyId) => {
     if (!companyId) return;
@@ -411,6 +431,7 @@ window.switchCompany = async (companyId) => {
         applyCompanyBranding();
         stopListeners();
         startListening();
+        updateBackLink();
     } catch (e) {
         console.error('Ошибка переключения компании:', e);
         showNotification('❌ Ошибка переключения компании', true);
@@ -1357,7 +1378,9 @@ window.openAdminDayPicker = function(event, el) {
 // ============================================
 window.openAsEmployee = function(employeeId) {
     if (!employeeId) return;
-    const url = `employee-view.html?id=${encodeURIComponent(employeeId)}`;
+    // ★ Deep-link с companyId — чтобы просмотр шёл только внутри своей тенанты
+    const companyId = (allEmployees.find(e => e.id === employeeId)?.companyId) || currentCompanyId;
+    const url = `employee-view.html?id=${encodeURIComponent(employeeId)}${companyId ? '&company=' + encodeURIComponent(companyId) : ''}`;
     window.open(url, '_blank', 'noopener,noreferrer');
 };
 
