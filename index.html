@@ -29,6 +29,13 @@
             gap: 12px;
             flex-wrap: wrap;
         }
+        .company-badge {
+            display: none; align-items: center; gap: 6px;
+            padding: 6px 12px; border-radius: 999px;
+            background: rgba(255,181,46,.12);
+            border: 1px solid rgba(255,181,46,.4);
+            color: var(--amber); font-size: .78rem; font-weight: 700;
+        }
         .add-form {
             display: flex;
             gap: 10px;
@@ -382,8 +389,9 @@
                 <h1>👨‍💼 Админ-панель</h1>
                 <div class="admin-header-right">
                     <span style="color:var(--mut)" id="userEmail">Управление сотрудниками</span>
+                    <span id="companyBadge" class="company-badge"></span>
                <!--       <button id="generateAllPinsBtn" class="btn-generate-all">🔢 PIN для всех</button>  -->
-               <a href="admin-dashboard.html" class="btn btn-amber" style="padding:8px 20px;">📊 Расширенная панель</a>
+               <a href="admin-dashboard.html" id="openDashboardLink" class="btn btn-amber" style="padding:8px 20px;">📊 Расширенная панель</a>
                     <button class="logout-btn" id="logoutBtn">Выйти</button>
                 </div>
             </div>

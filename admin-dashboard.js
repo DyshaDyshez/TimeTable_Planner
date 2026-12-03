@@ -52,6 +52,41 @@ function escapeHtml(value) {
 }
 const esc = escapeHtml;
 
+// ★ Компании с прежним (legacy) поведением: для них ничего не меняем —
+// ни ссылки, ни доступ. Сейчас это Kaudin_Igor.
+const LEGACY_COMPANY_NAMES = ['kaudin_igor', 'kaudin igor'];
+const LEGACY_COMPANY_IDS = []; // при необходимости добавьте сюда ID компании
+
+function isLegacyCompany(companyId, companyName) {
+    if (companyId && LEGACY_COMPANY_IDS.includes(companyId)) return true;
+    const id = String(companyId || '').toLowerCase();
+    const normalized = String(companyName || '').trim().toLowerCase().replace(/[_\s]+/g, ' ');
+    return LEGACY_COMPANY_NAMES.includes(normalized)
+        || (id.includes('kaudin') && id.includes('igor'))
+        || (normalized.includes('kaudin') && normalized.includes('igor'));
+}
+
+// ★ Ссылка на панель содержит ?company=<id> (кроме legacy-компаний).
+function ensureCompanyInUrl(companyId) {
+    if (!companyId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('company') !== companyId) {
+        url.searchParams.set('company', companyId);
+        window.history.replaceState({}, '', url.toString());
+    }
+}
+
+// ★ Экран блокировки: попытка открыть чужую компанию.
+function showCompanyAccessBlock(message, linkHref, linkText) {
+    document.body.innerHTML = `
+        <div style="max-width:560px;margin:90px auto;text-align:center;padding:40px;border:1px solid rgba(229,72,77,.4);border-radius:16px;background:rgba(229,72,77,.06);font-family:var(--body);">
+            <div style="font-size:3rem;">🔐</div>
+            <h2 style="color:var(--red);margin:14px 0;">Доступ к компании закрыт</h2>
+            <p style="color:var(--mut);line-height:1.6;">${escapeHtml(message)}</p>
+            ${linkHref ? `<a href="${linkHref}" style="display:inline-block;margin-top:16px;padding:12px 20px;border-radius:10px;background:var(--amber);color:#241d10;font-weight:700;text-decoration:none;">${escapeHtml(linkText)}</a>` : ''}
+        </div>`;
+}
+
 let currentCompanySettings = {}; // ★ Настройки компании
 let currentCompany = normalizeCompany({}); // ★ Нормализованная компания (статус, лимиты, модули)
 let COMPANY_CURRENCY = '₽';      // ★ Символ валюты компании
@@ -88,7 +123,8 @@ let scheduleTableReady = false;
 // ============================================
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'index.html';
+        const c = new URLSearchParams(window.location.search).get('company');
+        window.location.href = 'index.html' + (c ? '?company=' + encodeURIComponent(c) : '');
         return;
     }
     currentUser = user;
@@ -108,7 +144,11 @@ onAuthStateChanged(auth, async (user) => {
         currentUserRole = profile.role;
 
         if (!currentCompanyId) {
-            throw new Error('В профиле админа не указан companyId');
+            showCompanyAccessBlock(
+                'В вашем профиле не указана компания. Обратитесь к Создателю системы — он назначит вас в компанию.',
+                '', ''
+            );
+            return;
         }
 
         // Меняем заголовок на название компании
@@ -121,6 +161,9 @@ onAuthStateChanged(auth, async (user) => {
         } else {
             currentCompany = normalizeCompany({ id: currentCompanyId });
         }
+
+        // ★ Legacy-компании (Kaudin_Igor): ссылки и доступ не меняем.
+        const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
 
         // ★ Приостановленная компания: блокируем доступ (кроме создателя).
         if (isSuspended(currentCompany) && currentUserRole !== 'creator') {
@@ -156,9 +199,20 @@ onAuthStateChanged(auth, async (user) => {
         applyCompanyModules();
 
         // ★ Deep-link: ?company=<id> — открыть панель конкретной компании
-        // (например, из карточки компании в панели создателя). Только создатель
-        // может открыть чужую компанию; обычный админ остаётся в своей.
-        const preCompanyId = new URLSearchParams(window.location.search).get('company');
+        // (например, из карточки компании в панели создателя).
+        const preCompanyId = new URLSearchParams(window.location.search).get('company') || '';
+
+        // Не-создатель с чужой компанией в ссылке: для legacy-компаний
+        // игнорируем (как раньше), для остальных — блокируем.
+        if (preCompanyId && currentUserRole !== 'creator' && preCompanyId !== currentCompanyId && !legacyCompany) {
+            showCompanyAccessBlock(
+                'Ссылка ведёт в другую компанию. У вас нет доступа к её данным.',
+                'admin-dashboard.html?company=' + encodeURIComponent(currentCompanyId),
+                'Перейти в свою компанию'
+            );
+            return;
+        }
+
         if (preCompanyId && currentUserRole === 'creator') {
             await window.switchCompany(preCompanyId);
             await loadAllCompanies();
@@ -172,8 +226,11 @@ onAuthStateChanged(auth, async (user) => {
                     sel.onchange = () => window.switchCompany(sel.value);
                 }
             });
+            startListening();
         }
-        if (!preCompanyId) startListening();
+
+        // ★ Ссылка содержит ID компании (кроме legacy-компаний).
+        if (!legacyCompany) ensureCompanyInUrl(currentCompanyId);
         updateBackLink();
     } catch (e) {
         console.error('❌ Ошибка:', e);
@@ -196,6 +253,17 @@ function applyCompanyBranding() {
     const h1 = document.querySelector('.dashboard-header h1');
     if (h1 && currentCompany?.name) {
         h1.textContent = `${currentCompany.branding?.logoEmoji || '🏢'} ${currentCompany.name}`;
+    }
+
+    // ★ Бейдж компании с ID (кроме legacy-компаний — им ничего не меняем).
+    const badge = document.getElementById('companyBadge');
+    if (!isLegacyCompany(currentCompanyId, currentCompany?.name)) {
+        if (badge) {
+            badge.innerHTML = `🏢 ${escapeHtml(currentCompany?.name || '')} <span style="font-family:var(--mono);font-weight:400;color:var(--mut);">· ${escapeHtml(currentCompanyId || '')}</span>`;
+            badge.style.display = 'inline-flex';
+        }
+    } else if (badge) {
+        badge.style.display = 'none';
     }
 }
 
@@ -409,10 +477,12 @@ async function loadAllCompanies() {
 }
 
 // Обновляет ссылку «Назад» на панель зарплаты, сохраняя контекст компании
+// (для legacy-компаний оставляем прежнюю ссылку без параметра).
 function updateBackLink() {
     const link = document.getElementById('backToSalaryLink');
     if (!link) return;
-    link.href = 'index.html' + (currentCompanyId ? '?company=' + encodeURIComponent(currentCompanyId) : '');
+    const legacy = isLegacyCompany(currentCompanyId, currentCompany?.name);
+    link.href = 'index.html' + ((!legacy && currentCompanyId) ? '?company=' + encodeURIComponent(currentCompanyId) : '');
 }
 
 // Переключение активной компании (доступно создателю)
@@ -431,6 +501,10 @@ window.switchCompany = async (companyId) => {
         applyCompanyBranding();
         stopListeners();
         startListening();
+        // ★ Ссылка содержит ID компании (кроме legacy-компаний).
+        if (!isLegacyCompany(currentCompanyId, currentCompany?.name)) {
+            ensureCompanyInUrl(currentCompanyId);
+        }
         updateBackLink();
     } catch (e) {
         console.error('Ошибка переключения компании:', e);

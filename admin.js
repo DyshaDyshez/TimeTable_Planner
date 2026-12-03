@@ -40,6 +40,58 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+// ★ Ссылка на панель всегда должна содержать ?company=<id>.
+// Если параметра нет — аккуратно добавляем его в адресную строку.
+function ensureCompanyInUrl(companyId) {
+    if (!companyId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('company') !== companyId) {
+        url.searchParams.set('company', companyId);
+        window.history.replaceState({}, '', url.toString());
+    }
+}
+
+// ★ Экран блокировки: попытка открыть чужую компанию или профиль без компании.
+function showCompanyAccessBlock(message, linkHref, linkText) {
+    document.body.innerHTML = `
+        <div style="max-width:560px;margin:90px auto;text-align:center;padding:40px;border:1px solid rgba(229,72,77,.4);border-radius:16px;background:rgba(229,72,77,.06);font-family:var(--body);">
+            <div style="font-size:3rem;">🔐</div>
+            <h2 style="color:var(--red);margin:14px 0;">Доступ к компании закрыт</h2>
+            <p style="color:var(--mut);line-height:1.6;">${escapeHtml(message)}</p>
+            ${linkHref ? `<a href="${linkHref}" style="display:inline-block;margin-top:16px;padding:12px 20px;border-radius:10px;background:var(--amber);color:#241d10;font-weight:700;text-decoration:none;">${escapeHtml(linkText)}</a>` : ''}
+        </div>`;
+}
+
+// ★ Компании с прежним (legacy) поведением: для них НЕ добавляем ?company=
+// в ссылки и не меняем доступ. Сейчас это Kaudin_Igor.
+const LEGACY_COMPANY_NAMES = ['kaudin_igor', 'kaudin igor'];
+const LEGACY_COMPANY_IDS = []; // при необходимости добавьте сюда ID компании
+
+function isLegacyCompany(companyId, companyName) {
+    if (companyId && LEGACY_COMPANY_IDS.includes(companyId)) return true;
+    const id = String(companyId || '').toLowerCase();
+    const normalized = String(companyName || '').trim().toLowerCase().replace(/[_\s]+/g, ' ');
+    return LEGACY_COMPANY_NAMES.includes(normalized)
+        || (id.includes('kaudin') && id.includes('igor'))
+        || (normalized.includes('kaudin') && normalized.includes('igor'));
+}
+
+// ★ Показывает компанию в шапке и ведёт «Расширенную панель» с ID компании.
+// Для legacy-компаний (Kaudin_Igor) ничего не меняем.
+function updateCompanyHeader(isLegacy) {
+    if (isLegacy) return;
+    const badge = document.getElementById('companyBadge');
+    if (badge) {
+        const name = currentCompany?.name || currentCompanyId || '';
+        badge.innerHTML = `🏢 ${escapeHtml(name)} <span style="font-family:var(--mono);color:var(--mut);font-weight:400;">· ${escapeHtml(currentCompanyId)}</span>`;
+        badge.style.display = 'inline-flex';
+    }
+    const dashLink = document.getElementById('openDashboardLink');
+    if (dashLink && currentCompanyId) {
+        dashLink.href = 'admin-dashboard.html?company=' + encodeURIComponent(currentCompanyId);
+    }
+}
+
 // ============================================
 // АВТОРИЗАЦИЯ
 // ============================================
@@ -51,20 +103,23 @@ onAuthStateChanged(auth, async (user) => {
         try {
             // ★ Узнаем, к какой компании относится админ
             const profileSnap = await getDoc(doc(db, 'adminUsers', user.uid));
-            if (profileSnap.exists()) {
-                currentCompanyId = profileSnap.data().companyId;
-                // ★ Создатель может открыть панель конкретной компании через ?company=ID
-                // (например, из карточки компании в панели Создателя). Обычный админ
-                // не может переключиться на чужую компанию через URL.
-                const requestedCompany = new URLSearchParams(window.location.search).get('company');
-                const role = profileSnap.data().role;
-                if (requestedCompany && (role === 'creator' || requestedCompany === currentCompanyId)) {
-                    currentCompanyId = requestedCompany;
-                }
-            } else {
+            if (!profileSnap.exists()) {
                 alert('⛔ У вас нет профиля. Обратитесь к Создателю.');
                 await signOut(auth);
                 return;
+            }
+
+            const profile = profileSnap.data();
+            const role = profile.role;
+            const profileCompanyId = profile.companyId || '';
+            const requestedCompany = new URLSearchParams(window.location.search).get('company') || '';
+
+            // ★ Компанию определяем по прежним правилам: создатель может открыть
+            // любую компанию по ссылке, обычный админ остаётся в своей.
+            if (requestedCompany && (role === 'creator' || requestedCompany === profileCompanyId)) {
+                currentCompanyId = requestedCompany;
+            } else {
+                currentCompanyId = profileCompanyId;
             }
 
             // ★ Загружаем компанию: статус (приостановка) и лимиты
@@ -79,6 +134,33 @@ onAuthStateChanged(auth, async (user) => {
                     currentCompany = normalizeCompany({ id: currentCompanyId });
                 }
             }
+
+            // ★ Kaudin_Igor оставляем с прежним поведением: не меняем ссылки
+            // и не блокируем доступ по параметру company.
+            const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
+
+            // ★ Попытка открыть чужую компанию (только для обычных админов,
+            // и только для не-legacy компаний).
+            if (!legacyCompany && requestedCompany && role !== 'creator' && requestedCompany !== profileCompanyId) {
+                showCompanyAccessBlock(
+                    'Ссылка ведёт в другую компанию. У вас нет доступа к её данным.',
+                    profileCompanyId ? 'index.html?company=' + encodeURIComponent(profileCompanyId) : '',
+                    'Перейти в свою компанию'
+                );
+                return;
+            }
+
+            // ★ Без компании админ не может работать — иначе данные «расплывутся».
+            if (!currentCompanyId) {
+                showCompanyAccessBlock(
+                    'В вашем профиле не указана компания. Обратитесь к Создателю системы — он назначит вас в компанию.',
+                    '', ''
+                );
+                return;
+            }
+
+            // ★ Ссылка на панель содержит ID компании (кроме legacy-компаний).
+            if (!legacyCompany) ensureCompanyInUrl(currentCompanyId);
 
             const isCreator = profileSnap.data().role === 'creator';
             if (isSuspended(currentCompany) && !isCreator) {
@@ -99,7 +181,8 @@ onAuthStateChanged(auth, async (user) => {
             if (authScreen) { authScreen.classList.remove('active'); authScreen.style.display = 'none'; }
             if (adminContent) { adminContent.style.display = 'block'; }
             if (userEmail) { userEmail.textContent = '👤 ' + user.email; }
-            
+
+            updateCompanyHeader(legacyCompany);
             loadEmployees();
         } catch (e) {
             console.error(e);

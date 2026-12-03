@@ -33,6 +33,13 @@
             color: var(--mut);
             font-size: .85rem;
         }
+        .company-badge {
+            display: none; align-items: center; gap: 6px;
+            padding: 6px 12px; border-radius: 999px;
+            background: rgba(255,181,46,.12);
+            border: 1px solid rgba(255,181,46,.4);
+            color: var(--amber); font-size: .78rem; font-weight: 700;
+        }
         .dashboard-header select.company-switch {
             background: var(--bg2);
             color: var(--txt);
@@ -859,6 +866,7 @@
             <h1>👨‍💼 Админ-панель</h1>
             <div class="header-actions">
                 <a href="index.html" id="backToSalaryLink" class="btn-back">← Назад</a>
+                <span id="companyBadge" class="company-badge"></span>
                 <select id="companySwitch" onchange="window.switchCompany(this.value)" class="company-switch" style="display:none; max-width: 280px;">
                     <option value="">Загрузка компаний...</option>
                 </select>
