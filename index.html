@@ -36,6 +36,36 @@
             border: 1px solid rgba(255,181,46,.4);
             color: var(--amber); font-size: .78rem; font-weight: 700;
         }
+        /* ★ Куда будет добавлен новый сотрудник */
+        .add-company-bar {
+            display: none;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+            padding: 10px 16px;
+            border-radius: 10px;
+            background: rgba(255,181,46,.08);
+            border: 1px solid rgba(255,181,46,.32);
+            color: var(--mut);
+            font-size: .85rem;
+        }
+        .add-company-bar strong { color: var(--amber); }
+        .add-company-bar .company-id {
+            font-family: var(--mono);
+            color: var(--mut);
+            font-size: .75rem;
+        }
+        .add-company-bar select {
+            margin-left: auto;
+            padding: 7px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--line);
+            background: var(--bg2);
+            color: var(--txt);
+            font-size: .85rem;
+            max-width: 100%;
+        }
         .add-form {
             display: flex;
             gap: 10px;
@@ -396,6 +426,14 @@
                 </div>
             </div>
 
+            <!-- ★ Показывает компанию, в которую попадёт новый сотрудник -->
+            <div class="add-company-bar" id="addFormCompanyBar">
+                <span>🏢 Сотрудник будет добавлен в компанию:</span>
+                <strong id="addFormCompanyName">—</strong>
+                <span class="company-id" id="addFormCompanyId"></span>
+                <select id="addCompanySelect" title="Выбрать компанию" style="display:none;"></select>
+            </div>
+
             <div class="add-form" id="addEmployeeForm">
                 <input type="text" id="empName" placeholder="ФИО сотрудника" required>
                 <input type="text" id="empPhone" placeholder="Номер телефона" required>
@@ -420,6 +458,6 @@
 
     <div id="notification" class="notification"></div>
 
-    <script type="module" src="admin.js"></script>
+    <script type="module" src="admin.js?v=20261203a"></script>
 </body>
 </html>

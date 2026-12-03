@@ -29,6 +29,10 @@ let currentUser = null;
 let currentCompanyId = null;
 let currentCompany = null;         // ★ Нормализованная компания (лимиты, статус)
 let currentEmployeesCount = 0;     // ★ Текущее число сотрудников компании
+let isCreatorUser = false;         // ★ Создатель может выбрать компанию для сотрудника
+let employeesUnsub = null;         // ★ Активная подписка на сотрудников (чтобы не дублировать)
+let addCompaniesCache = [];        // ★ Список компаний для выбора в форме добавления
+let currentProfileCompanyId = '';  // ★ Компания из профиля админа (эталон)
 
 // ★ Экранирование пользовательских строк перед вставкой в innerHTML (XSS).
 function escapeHtml(value) {
@@ -49,6 +53,26 @@ function ensureCompanyInUrl(companyId) {
         url.searchParams.set('company', companyId);
         window.history.replaceState({}, '', url.toString());
     }
+}
+
+// ★ Проверяет, что компания реально существует в коллекции companies.
+// Нужно, чтобы ссылка вида ?company=global или ?company=<id сотрудника>
+// не приводила к созданию «сотрудников в никуда».
+async function companyExists(companyId) {
+    if (!companyId) return false;
+    try {
+        const snap = await getDoc(doc(db, 'companies', companyId));
+        return snap.exists();
+    } catch (e) {
+        console.warn('Не удалось проверить компанию:', e);
+        return false;
+    }
+}
+
+// ★ «global» — техническая заглушка, а не настоящая компания. Такие
+// сотрудники должны быть переназначены в реальную компанию.
+function isPlaceholderCompanyId(companyId) {
+    return String(companyId || '').toLowerCase() === 'global';
 }
 
 // ★ Экран блокировки: попытка открыть чужую компанию или профиль без компании.
@@ -82,14 +106,124 @@ function updateCompanyHeader(isLegacy) {
     if (isLegacy) return;
     const badge = document.getElementById('companyBadge');
     if (badge) {
-        const name = currentCompany?.name || currentCompanyId || '';
-        badge.innerHTML = `🏢 ${escapeHtml(name)} <span style="font-family:var(--mono);color:var(--mut);font-weight:400;">· ${escapeHtml(currentCompanyId)}</span>`;
-        badge.style.display = 'inline-flex';
+        if (!currentCompanyId) {
+            badge.style.display = 'none';
+        } else {
+            const name = currentCompany?.name || currentCompanyId || '';
+            badge.innerHTML = `🏢 ${escapeHtml(name)} <span style="font-family:var(--mono);color:var(--mut);font-weight:400;">· ${escapeHtml(currentCompanyId)}</span>`;
+            badge.style.display = 'inline-flex';
+        }
     }
     const dashLink = document.getElementById('openDashboardLink');
     if (dashLink && currentCompanyId) {
         dashLink.href = 'admin-dashboard.html?company=' + encodeURIComponent(currentCompanyId);
     }
+}
+
+// ★ Показывает над формой добавления, в какую компанию попадёт сотрудник.
+function updateAddFormCompanyBar() {
+    const bar = document.getElementById('addFormCompanyBar');
+    if (!bar) return;
+
+    const nameEl = document.getElementById('addFormCompanyName');
+    const idEl = document.getElementById('addFormCompanyId');
+    const sel = document.getElementById('addCompanySelect');
+
+    bar.style.display = 'flex';
+    if (!currentCompanyId) {
+        if (nameEl) nameEl.textContent = 'компания не выбрана';
+        if (idEl) idEl.textContent = '';
+    } else {
+        if (nameEl) nameEl.textContent = currentCompany?.name || currentCompanyId;
+        if (idEl) idEl.textContent = currentCompany?.name ? '(' + currentCompanyId + ')' : '';
+    }
+
+    // Создатель может явно выбрать компанию. Обычный админ — только своя.
+    if (sel) {
+        sel.style.display = isCreatorUser ? 'inline-block' : 'none';
+        if (isCreatorUser && currentCompanyId) sel.value = currentCompanyId;
+    }
+}
+
+// ★ Загружает список компаний для селектора (только создатель).
+async function loadAddCompanyOptions() {
+    const sel = document.getElementById('addCompanySelect');
+    if (!sel || !isCreatorUser) return;
+    try {
+        const snap = await getDocs(collection(db, 'companies'));
+        addCompaniesCache = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), 'ru'));
+        sel.innerHTML = '<option value="">— выберите компанию —</option>' + addCompaniesCache
+            .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || c.id)}</option>`)
+            .join('');
+        if (currentCompanyId) sel.value = currentCompanyId;
+        sel.onchange = () => selectCompanyForAdd(sel.value);
+    } catch (e) {
+        console.warn('Не удалось загрузить список компаний:', e);
+    }
+}
+
+// ★ Переключение компании контекста прямо из формы добавления (создатель).
+async function selectCompanyForAdd(companyId) {
+    if (!companyId || companyId === currentCompanyId) return;
+    currentCompanyId = companyId;
+    try {
+        const compSnap = await getDoc(doc(db, 'companies', companyId));
+        currentCompany = normalizeCompany(compSnap.exists()
+            ? { id: compSnap.id, ...compSnap.data() }
+            : { id: companyId });
+    } catch (e) {
+        console.warn('Не удалось загрузить компанию:', e);
+        currentCompany = normalizeCompany({ id: companyId });
+    }
+
+    const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
+    if (!legacyCompany) ensureCompanyInUrl(currentCompanyId);
+
+    updateCompanyHeader(legacyCompany);
+    updateAddFormCompanyBar();
+
+    // Перезагружаем список сотрудников уже выбранной компании
+    const container = document.getElementById('employeeList');
+    if (container) container.innerHTML = '<div class="loading">Загрузка...</div>';
+    loadEmployees();
+}
+
+// ★ Определяет companyId непосредственно перед созданием сотрудника:
+// приоритет — явный выбор в форме, затем текущая компания, затем профиль.
+async function resolveTargetCompanyId() {
+    const sel = document.getElementById('addCompanySelect');
+    let target = (isCreatorUser && sel && sel.value) ? sel.value : currentCompanyId;
+
+    if (!target && auth.currentUser) {
+        try {
+            const p = await getDoc(doc(db, 'adminUsers', auth.currentUser.uid));
+            if (p.exists()) target = p.data().companyId || '';
+        } catch (e) {
+            console.warn('Не удалось прочитать профиль для companyId:', e);
+        }
+    }
+
+    if (!target) return '';
+
+    // Подтягиваем актуальные данные компании (название, лимиты, статус).
+    try {
+        const compSnap = await getDoc(doc(db, 'companies', target));
+        if (compSnap.exists()) {
+            currentCompanyId = target;
+            currentCompany = normalizeCompany({ id: compSnap.id, ...compSnap.data() });
+        } else if (target !== currentProfileCompanyId || isPlaceholderCompanyId(target)) {
+            // Явно выбранная/переданная в ссылке компания не существует —
+            // не создаём сотрудника «в никуда».
+            console.warn('Компания не найдена:', target);
+            return '';
+        }
+    } catch (e) {
+        console.warn('Не удалось проверить компанию перед созданием:', e);
+    }
+
+    return target;
 }
 
 // ============================================
@@ -113,25 +247,53 @@ onAuthStateChanged(auth, async (user) => {
             const role = profile.role;
             const profileCompanyId = profile.companyId || '';
             const requestedCompany = new URLSearchParams(window.location.search).get('company') || '';
+            isCreatorUser = role === 'creator';
+            currentProfileCompanyId = profileCompanyId;
 
-            // ★ Компанию определяем по прежним правилам: создатель может открыть
-            // любую компанию по ссылке, обычный админ остаётся в своей.
-            if (requestedCompany && (role === 'creator' || requestedCompany === profileCompanyId)) {
+            // ★ Создатель может открыть любую компанию по ссылке, но только
+            // если такая компания реально существует. Иначе параметр вроде
+            // ?company=global или ?company=<ID сотрудника> игнорируем и
+            // откатываемся к компании из профиля — иначе сотрудники попадут
+            // в несуществующую «глобальную» компанию.
+            if (requestedCompany && role === 'creator') {
+                currentCompanyId = (await companyExists(requestedCompany))
+                    ? requestedCompany
+                    : profileCompanyId;
+            } else if (requestedCompany && requestedCompany === profileCompanyId) {
                 currentCompanyId = requestedCompany;
             } else {
                 currentCompanyId = profileCompanyId;
             }
 
             // ★ Загружаем компанию: статус (приостановка) и лимиты
+            let companyDocExists = false;
             if (currentCompanyId) {
                 try {
                     const compSnap = await getDoc(doc(db, 'companies', currentCompanyId));
+                    companyDocExists = compSnap.exists();
                     currentCompany = normalizeCompany(compSnap.exists()
                         ? { id: compSnap.id, ...compSnap.data() }
                         : { id: currentCompanyId });
                 } catch (e) {
                     console.warn('Не удалось загрузить компанию:', e);
                     currentCompany = normalizeCompany({ id: currentCompanyId });
+                }
+            }
+
+            // ★ Если в профиле/ссылке оказалась заглушка «global»
+            // (или несуществующая компания), не даём создавать «глобальных»
+            // сотрудников: создатель выбирает реальную компанию, остальным
+            // показываем понятное сообщение.
+            if (currentCompanyId && !companyDocExists && isPlaceholderCompanyId(currentCompanyId)) {
+                if (isCreatorUser) {
+                    currentCompanyId = '';
+                    currentCompany = null;
+                } else {
+                    showCompanyAccessBlock(
+                        'Ваш профиль привязан к технической компании «global», а не к реальной. Обратитесь к Создателю — он назначит вас в компанию.',
+                        '', ''
+                    );
+                    return;
                 }
             }
 
@@ -151,7 +313,8 @@ onAuthStateChanged(auth, async (user) => {
             }
 
             // ★ Без компании админ не может работать — иначе данные «расплывутся».
-            if (!currentCompanyId) {
+            // Создателю разрешаем открыть панель и выбрать компанию в форме.
+            if (!currentCompanyId && !isCreatorUser) {
                 showCompanyAccessBlock(
                     'В вашем профиле не указана компания. Обратитесь к Создателю системы — он назначит вас в компанию.',
                     '', ''
@@ -160,7 +323,7 @@ onAuthStateChanged(auth, async (user) => {
             }
 
             // ★ Ссылка на панель содержит ID компании (кроме legacy-компаний).
-            if (!legacyCompany) ensureCompanyInUrl(currentCompanyId);
+            if (currentCompanyId && !legacyCompany) ensureCompanyInUrl(currentCompanyId);
 
             const isCreator = profileSnap.data().role === 'creator';
             if (isSuspended(currentCompany) && !isCreator) {
@@ -183,6 +346,9 @@ onAuthStateChanged(auth, async (user) => {
             if (userEmail) { userEmail.textContent = '👤 ' + user.email; }
 
             updateCompanyHeader(legacyCompany);
+            updateAddFormCompanyBar();
+            await loadAddCompanyOptions();
+            updateAddFormCompanyBar();
             loadEmployees();
         } catch (e) {
             console.error(e);
@@ -231,7 +397,20 @@ if (logoutBtn) {
 // ЗАГРУЗКА СОТРУДНИКОВ
 // ============================================
 function loadEmployees() {
-    if (!currentCompanyId) return; // Ждем загрузки компании
+    if (!currentCompanyId) {
+        const container = document.getElementById('employeeList');
+        if (container) {
+            container.innerHTML = '<div class="loading">Выберите компанию, чтобы увидеть сотрудников.</div>';
+        }
+        return;
+    }
+
+    // ★ Пересоздаём подписку, чтобы при смене компании не оставались
+    // слушатели от предыдущей (иначе в списке смешаются сотрудники).
+    if (employeesUnsub) {
+        try { employeesUnsub(); } catch (e) {}
+        employeesUnsub = null;
+    }
 
     // ★ Запрашиваем ТОЛЬКО свою компанию
     const employeesRef = query(
@@ -239,7 +418,7 @@ function loadEmployees() {
         where('companyId', '==', currentCompanyId)
     );
     
-    onSnapshot(employeesRef, (snapshot) => {
+    employeesUnsub = onSnapshot(employeesRef, (snapshot) => {
         currentEmployeesCount = snapshot.size;
         const container = document.getElementById('employeeList');
         if (!container) return;
@@ -360,11 +539,11 @@ function generatePin() {
 
 // ★ Генерация PIN, уникального ВНУТРИ компании (тенантии).
 // Проверяем уже занятые PINы в рамках текущей компании.
-async function generateUniquePin() {
+async function generateUniquePin(companyId = currentCompanyId) {
     try {
         const snapshot = await getDocs(query(
             collection(db, 'salaryEmployees'),
-            where('companyId', '==', currentCompanyId)
+            where('companyId', '==', companyId)
         ));
         const taken = new Set();
         snapshot.forEach(d => { if (d.data().pin) taken.add(d.data().pin); });
@@ -467,10 +646,15 @@ if (addBtn) {
             return;
         }
 
+        // ★ Определяем компанию заново прямо перед созданием (а не полагаемся
+        // на значение, загруженное при входе). Это исключает «глобальных»
+        // сотрудников без companyId.
+        const targetCompanyId = await resolveTargetCompanyId();
+
         // ★ Без компании сотрудника создавать нельзя — иначе получится
         // «сирота» без companyId, который не виден ни одной компании.
-        if (!currentCompanyId) {
-            showNotification('❌ У вас не назначена компания. Создание сотрудника недоступно — обратитесь к Создателю.', true);
+        if (!targetCompanyId) {
+            showNotification('❌ Не удалось определить компанию. Выберите компанию или обратитесь к Создателю.', true);
             return;
         }
 
@@ -485,24 +669,35 @@ if (addBtn) {
         addBtn.textContent = '⏳ ...';
 
         try {
-            const newPin = await generateUniquePin();
+            const newPin = await generateUniquePin(targetCompanyId);
             const docRef = await addDoc(collection(db, 'salaryEmployees'), {
                 name: name,
                 phone: phone,
                 pin: newPin,
-                companyId: currentCompanyId,
+                companyId: targetCompanyId,
                 createdAt: new Date().toISOString(),
                 adminId: auth.currentUser.uid,
                 adminEmail: auth.currentUser.email
             });
+
+            // ★ Страховка: гарантируем companyId в документе даже если запись
+            // когда-либо создастся без него (defense-in-depth).
+            try {
+                await updateDoc(docRef, { companyId: targetCompanyId });
+            } catch (e) {
+                console.warn('Не удалось подтвердить companyId:', e);
+            }
+
+            const companyLabel = currentCompany?.name || targetCompanyId;
             nameInput.value = '';
             phoneInput.value = '';
-            showNotification(`✅ Сотрудник добавлен! PIN: ${newPin}`);
+            showNotification(`✅ Сотрудник добавлен в «${companyLabel}»! PIN: ${newPin}`);
             await logAction('addEmployee', { 
                 employeeId: docRef.id, 
                 name, 
                 phone, 
                 pin: newPin,
+                companyId: targetCompanyId,
                 adminId: auth.currentUser.uid,
                 adminEmail: auth.currentUser.email
             });

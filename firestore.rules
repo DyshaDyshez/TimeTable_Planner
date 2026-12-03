@@ -99,7 +99,11 @@ service cloud.firestore {
     // ============================================================
     match /salaryEmployees/{docId} {
       allow read: if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk();
+      // ★ При создании companyId обязателен и непустой — «глобальных»
+      // сотрудников без компании быть не должно.
+      allow create: if (isCreator() || adminWriteOk()) &&
+        request.resource.data.companyId is string &&
+        request.resource.data.companyId.size() > 0;
       allow update: if isCreator() || adminWriteOk();
       allow delete: if isCreator() || sameCompany(resource.data);
     }

@@ -196,7 +196,12 @@
                 }
 
                 const rows = employees.map(e => {
-                    const actualCompanyId = e.companyId || '';
+                    const rawCompanyId = e.companyId || '';
+                    // ★ Создатель видит все компании: если companyId не найден
+                    // среди них — это «сирота» (global/default/ID сотрудника).
+                    // Такие записи можно переназначить в реальную компанию.
+                    const companyKnown = !rawCompanyId || companiesCache.has(rawCompanyId) || !isCreatorUser;
+                    const actualCompanyId = companyKnown ? rawCompanyId : '';
                     const admin = adminsCache.get(e.adminId) || null;
                     return {
                         id: e.id,

@@ -213,11 +213,25 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
 
+        // ★ Создатель может открыть компанию по ссылке, но только реально
+        // существующую. Иначе ?company=global или ID удалённого сотрудника
+        // привёл бы к пустой/неверной панели.
+        let validPreCompanyId = '';
         if (preCompanyId && currentUserRole === 'creator') {
-            await window.switchCompany(preCompanyId);
+            try {
+                const cs = await getDoc(doc(db, 'companies', preCompanyId));
+                if (cs.exists()) validPreCompanyId = preCompanyId;
+                else console.warn('Компания из ссылки не найдена:', preCompanyId);
+            } catch (e) {
+                console.warn('Не удалось проверить компанию из ссылки:', e);
+            }
+        }
+
+        if (validPreCompanyId) {
+            await window.switchCompany(validPreCompanyId);
             await loadAllCompanies();
             const sel = document.getElementById('companySwitch');
-            if (sel) sel.value = preCompanyId;
+            if (sel) sel.value = validPreCompanyId;
         } else {
             loadAllCompanies().then(() => {
                 const sel = document.getElementById('companySwitch');
