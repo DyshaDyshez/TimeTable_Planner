@@ -16,7 +16,10 @@ import {
 
 // Импорт модуля аудита
 import { initAudit, logAction } from './modules/audit.js';
-import { normalizeCompany, isSuspended } from './modules/company.js';
+import {
+    normalizeCompany, isSuspended,
+    normalizeCompanyId, LEGACY_FALLBACK_COMPANY_ID
+} from './modules/company.js?v=20261203b';
 
 // Инициализация
 const app = initializeApp(firebaseConfig);
@@ -33,6 +36,8 @@ let isCreatorUser = false;         // ★ Создатель может выбр
 let employeesUnsub = null;         // ★ Активная подписка на сотрудников (чтобы не дублировать)
 let addCompaniesCache = [];        // ★ Список компаний для выбора в форме добавления
 let currentProfileCompanyId = '';  // ★ Компания из профиля админа (эталон)
+let legacyCompanyMode = false;     // ★ Legacy-админ работает в тенанте default
+let employeesLegacyRetried = false;// ★ Защита от бесконечного retry при permission-denied
 
 // ★ Экранирование пользовательских строк перед вставкой в innerHTML (XSS).
 function escapeHtml(value) {
@@ -179,6 +184,8 @@ async function selectCompanyForAdd(companyId) {
     }
 
     const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
+    legacyCompanyMode = legacyCompany;
+    employeesLegacyRetried = false;
     if (!legacyCompany) ensureCompanyInUrl(currentCompanyId);
 
     updateCompanyHeader(legacyCompany);
@@ -199,7 +206,7 @@ async function resolveTargetCompanyId() {
     if (!target && auth.currentUser) {
         try {
             const p = await getDoc(doc(db, 'adminUsers', auth.currentUser.uid));
-            if (p.exists()) target = p.data().companyId || '';
+            if (p.exists()) target = normalizeCompanyId(p.data().companyId) || '';
         } catch (e) {
             console.warn('Не удалось прочитать профиль для companyId:', e);
         }
@@ -245,7 +252,9 @@ onAuthStateChanged(auth, async (user) => {
 
             const profile = profileSnap.data();
             const role = profile.role;
-            const profileCompanyId = profile.companyId || '';
+            // ★ companyId может быть строкой, ссылкой или объектом из старых
+            // профилей — приводим к строке, иначе запрос в Firestore упадёт.
+            const profileCompanyId = normalizeCompanyId(profile.companyId);
             const requestedCompany = new URLSearchParams(window.location.search).get('company') || '';
             isCreatorUser = role === 'creator';
             currentProfileCompanyId = profileCompanyId;
@@ -267,6 +276,7 @@ onAuthStateChanged(auth, async (user) => {
 
             // ★ Загружаем компанию: статус (приостановка) и лимиты
             let companyDocExists = false;
+            let legacyFallbackApplied = false;
             if (currentCompanyId) {
                 try {
                     const compSnap = await getDoc(doc(db, 'companies', currentCompanyId));
@@ -277,6 +287,25 @@ onAuthStateChanged(auth, async (user) => {
                 } catch (e) {
                     console.warn('Не удалось загрузить компанию:', e);
                     currentCompany = normalizeCompany({ id: currentCompanyId });
+                }
+            }
+
+            // ★ Legacy-совместимость (Kaudin_Igor и старые аккаунты).
+            // Если у обычного админа нет companyId, он указывает на
+            // несуществующую компанию или на заглушку «global» — работаем
+            // с тенантом "default", где лежат данные до мультитенантности.
+            if (!isCreatorUser && !companyDocExists) {
+                currentCompanyId = LEGACY_FALLBACK_COMPANY_ID;
+                currentCompany = normalizeCompany({ id: currentCompanyId });
+                legacyFallbackApplied = true;
+                try {
+                    const legacySnap = await getDoc(doc(db, 'companies', currentCompanyId));
+                    if (legacySnap.exists()) {
+                        companyDocExists = true;
+                        currentCompany = normalizeCompany({ id: legacySnap.id, ...legacySnap.data() });
+                    }
+                } catch (e) {
+                    console.warn('Legacy-компания default недоступна:', e);
                 }
             }
 
@@ -298,8 +327,18 @@ onAuthStateChanged(auth, async (user) => {
             }
 
             // ★ Kaudin_Igor оставляем с прежним поведением: не меняем ссылки
-            // и не блокируем доступ по параметру company.
-            const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
+            // и не блокируем доступ по параметру company. Тенант "default" —
+            // это legacy-тенант, для него тоже сохраняем прежний вид.
+            const legacyCompany = legacyFallbackApplied
+                || (!isCreatorUser && currentCompanyId === LEGACY_FALLBACK_COMPANY_ID)
+                || isLegacyCompany(currentCompanyId, currentCompany?.name);
+            legacyCompanyMode = legacyCompany;
+            employeesLegacyRetried = false;
+            console.log('[company]', {
+                profileCompanyId: profile.companyId,
+                resolvedCompanyId: currentCompanyId,
+                legacy: legacyCompany
+            });
 
             // ★ Попытка открыть чужую компанию (только для обычных админов,
             // и только для не-legacy компаний).
@@ -527,6 +566,34 @@ function loadEmployees() {
                 });
             }
         });
+    }, (error) => {
+        console.error('Ошибка загрузки сотрудников:', error);
+
+        // ★ Если Firestore не пускает к компании из профиля, у legacy-админа
+        // один раз пробуем тенант "default" (там лежат старые данные).
+        const canRetryLegacy = error && error.code === 'permission-denied'
+            && !isCreatorUser
+            && !employeesLegacyRetried
+            && currentCompanyId !== LEGACY_FALLBACK_COMPANY_ID
+            && (legacyCompanyMode || !currentProfileCompanyId
+                || currentProfileCompanyId === LEGACY_FALLBACK_COMPANY_ID);
+
+        if (canRetryLegacy) {
+            employeesLegacyRetried = true;
+            legacyCompanyMode = true;
+            currentCompanyId = LEGACY_FALLBACK_COMPANY_ID;
+            currentCompany = normalizeCompany({ id: currentCompanyId });
+            const container = document.getElementById('employeeList');
+            if (container) container.innerHTML = '<div class="loading">Загрузка...</div>';
+            loadEmployees();
+            return;
+        }
+
+        const container = document.getElementById('employeeList');
+        if (container) {
+            container.innerHTML = '<div class="loading" style="color:var(--red);">Не удалось загрузить сотрудников: нет доступа к компании. Обратитесь к Создателю.</div>';
+        }
+        showNotification('❌ Нет доступа к сотрудникам компании. Проверьте companyId в профиле или опубликуйте правила Firestore.', true);
     });
 }
 

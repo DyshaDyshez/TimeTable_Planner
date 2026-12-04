@@ -29,8 +29,9 @@ import { calculateDayHoursFromLogs } from './modules/attendance.js';
 import { initAudit, logAction } from './modules/audit.js';
 import { DEDUCTION_RATE, hasDeduction } from './modules/deductions.js';
 import {
-    normalizeCompany, isSuspended, currencySymbol, moduleEnabled, lightenHex
-} from './modules/company.js';
+    normalizeCompany, isSuspended, currencySymbol, moduleEnabled, lightenHex,
+    normalizeCompanyId, LEGACY_FALLBACK_COMPANY_ID
+} from './modules/company.js?v=20261203b';
 
 // ============================================
 // ИНИЦИАЛИЗАЦИЯ
@@ -100,6 +101,7 @@ let allEmployees = [];           // ★ Отфильтрованные по те
 let allCompanies = [];           // ★ Список компаний
 let currentCompanyId = null; // ★ Устанавливается после логина из adminUsers/{uid}
 let currentUserRole = null;  // ★ 'admin' | 'superadmin'
+let legacyCompanyMode = false; // ★ Legacy-админ работает в тенанте default
 let allWeeks = {};
 let allAttendance = {};
 let allSettings = {};
@@ -140,8 +142,50 @@ onAuthStateChanged(auth, async (user) => {
         }
 
         const profile = profileSnap.data();
-        currentCompanyId = profile.companyId;
+        // ★ companyId из старых профилей может быть не строкой — нормализуем.
+        currentCompanyId = normalizeCompanyId(profile.companyId);
         currentUserRole = profile.role;
+
+        let companyDocExists = false;
+        let legacyFallbackApplied = false;
+
+        // Загружаем настройки компании
+        if (currentCompanyId) {
+            try {
+                const compSnap = await getDoc(doc(db, 'companies', currentCompanyId));
+                companyDocExists = compSnap.exists();
+                if (compSnap.exists()) {
+                    currentCompany = normalizeCompany({ id: compSnap.id, ...compSnap.data() });
+                    currentCompanySettings = compSnap.data().settings || {};
+                    document.title = currentCompany.name + ' · Дашборд';
+                } else {
+                    currentCompany = normalizeCompany({ id: currentCompanyId });
+                }
+            } catch (e) {
+                console.warn('Не удалось загрузить компанию:', e);
+                currentCompany = normalizeCompany({ id: currentCompanyId });
+            }
+        }
+
+        // ★ Legacy-совместимость (Kaudin_Igor и старые аккаунты).
+        // Нет companyId, «global» или несуществующая компания —
+        // работаем с тенантом "default", где лежат старые данные.
+        if (currentUserRole !== 'creator' && !companyDocExists) {
+            currentCompanyId = LEGACY_FALLBACK_COMPANY_ID;
+            legacyFallbackApplied = true;
+            currentCompany = normalizeCompany({ id: currentCompanyId });
+            currentCompanySettings = {};
+            try {
+                const legacySnap = await getDoc(doc(db, 'companies', currentCompanyId));
+                if (legacySnap.exists()) {
+                    currentCompany = normalizeCompany({ id: legacySnap.id, ...legacySnap.data() });
+                    currentCompanySettings = legacySnap.data().settings || {};
+                    document.title = currentCompany.name + ' · Дашборд';
+                }
+            } catch (e) {
+                console.warn('Legacy-компания default недоступна:', e);
+            }
+        }
 
         if (!currentCompanyId) {
             showCompanyAccessBlock(
@@ -151,19 +195,17 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
 
-        // Меняем заголовок на название компании
-        // Загружаем настройки компании
-        const compSnap = await getDoc(doc(db, 'companies', currentCompanyId));
-        if (compSnap.exists()) {
-            currentCompany = normalizeCompany({ id: compSnap.id, ...compSnap.data() });
-            currentCompanySettings = compSnap.data().settings || {};
-            document.title = currentCompany.name + ' · Дашборд';
-        } else {
-            currentCompany = normalizeCompany({ id: currentCompanyId });
-        }
-
         // ★ Legacy-компании (Kaudin_Igor): ссылки и доступ не меняем.
-        const legacyCompany = isLegacyCompany(currentCompanyId, currentCompany?.name);
+        // Тенант "default" — это legacy-тенант, для него сохраняем прежний вид.
+        const legacyCompany = legacyFallbackApplied
+            || (!isCreatorUser && currentCompanyId === LEGACY_FALLBACK_COMPANY_ID)
+            || isLegacyCompany(currentCompanyId, currentCompany?.name);
+        legacyCompanyMode = legacyCompany;
+        console.log('[company]', {
+            profileCompanyId: profile.companyId,
+            resolvedCompanyId: currentCompanyId,
+            legacy: legacyCompany
+        });
 
         // ★ Приостановленная компания: блокируем доступ (кроме создателя).
         if (isSuspended(currentCompany) && currentUserRole !== 'creator') {
@@ -233,13 +275,17 @@ onAuthStateChanged(auth, async (user) => {
             const sel = document.getElementById('companySwitch');
             if (sel) sel.value = validPreCompanyId;
         } else {
-            loadAllCompanies().then(() => {
-                const sel = document.getElementById('companySwitch');
-                if (sel && currentUserRole === 'creator') {
-                    sel.style.display = 'block';
-                    sel.onchange = () => window.switchCompany(sel.value);
-                }
-            });
+            // ★ Список всех компаний доступен только создателю. Обычному
+            // админу этот запрос запрещён правилами — не дёргаем его.
+            if (currentUserRole === 'creator') {
+                loadAllCompanies().then(() => {
+                    const sel = document.getElementById('companySwitch');
+                    if (sel) {
+                        sel.style.display = 'block';
+                        sel.onchange = () => window.switchCompany(sel.value);
+                    }
+                });
+            }
             startListening();
         }
 
@@ -271,7 +317,7 @@ function applyCompanyBranding() {
 
     // ★ Бейдж компании с ID (кроме legacy-компаний — им ничего не меняем).
     const badge = document.getElementById('companyBadge');
-    if (!isLegacyCompany(currentCompanyId, currentCompany?.name)) {
+    if (!legacyCompanyMode && !isLegacyCompany(currentCompanyId, currentCompany?.name)) {
         if (badge) {
             badge.innerHTML = `🏢 ${escapeHtml(currentCompany?.name || '')} <span style="font-family:var(--mono);font-weight:400;color:var(--mut);">· ${escapeHtml(currentCompanyId || '')}</span>`;
             badge.style.display = 'inline-flex';
@@ -495,7 +541,7 @@ async function loadAllCompanies() {
 function updateBackLink() {
     const link = document.getElementById('backToSalaryLink');
     if (!link) return;
-    const legacy = isLegacyCompany(currentCompanyId, currentCompany?.name);
+    const legacy = legacyCompanyMode || isLegacyCompany(currentCompanyId, currentCompany?.name);
     link.href = 'index.html' + ((!legacy && currentCompanyId) ? '?company=' + encodeURIComponent(currentCompanyId) : '');
 }
 
@@ -511,12 +557,13 @@ window.switchCompany = async (companyId) => {
         currentCompanySettings = compSnap.exists() ? (compSnap.data().settings || {}) : {};
         COMPANY_CURRENCY = currencySymbol(currentCompany);
         COMPANY_TIME = currentCompany.time || {};
+        legacyCompanyMode = isLegacyCompany(currentCompanyId, currentCompany?.name);
         document.title = (currentCompany.name || 'Компания') + ' · Дашборд';
         applyCompanyBranding();
         stopListeners();
         startListening();
         // ★ Ссылка содержит ID компании (кроме legacy-компаний).
-        if (!isLegacyCompany(currentCompanyId, currentCompany?.name)) {
+        if (!legacyCompanyMode) {
             ensureCompanyInUrl(currentCompanyId);
         }
         updateBackLink();

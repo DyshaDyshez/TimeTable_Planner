@@ -7,6 +7,46 @@
 // Этот модуль приводит оба варианта к одной структуре, чтобы админка и
 // панель создателя читали настройки одинаково и без расхождений.
 
+// ★ Тенант для старых (legacy) админов, у которых в профиле нет companyId
+// или он указывает на несуществующую компанию. Там лежат их данные
+// до перехода на мультитенантность (например, Kaudin_Igor).
+export const LEGACY_FALLBACK_COMPANY_ID = 'default';
+
+/**
+ * Приводит companyId из профиля к строке.
+ * Поддерживает строку, Firestore DocumentReference (объект с id), вложенный
+ * объект { companyId }, число и ссылку вида ...?company=<id>.
+ * Нужен, чтобы «кривой» тип в старом профиле не ломал запросы к Firestore.
+ */
+export function normalizeCompanyId(value) {
+    if (value == null) return '';
+    if (typeof value === 'string') {
+        const s = value.trim();
+        if (!s) return '';
+        if (/^https?:\/\//i.test(s)) {
+            try {
+                return (new URL(s).searchParams.get('company') || '').trim();
+            } catch (e) {
+                return '';
+            }
+        }
+        return s;
+    }
+    if (typeof value === 'object') {
+        for (const key of ['id', 'companyId', 'value']) {
+            if (typeof value[key] === 'string' && value[key].trim()) {
+                return value[key].trim();
+            }
+        }
+        if (typeof value.path === 'string') {
+            const parts = value.path.split('/').filter(Boolean);
+            return parts.length ? parts[parts.length - 1].trim() : '';
+        }
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return '';
+}
+
 export const DEFAULT_COMPANY_SETTINGS = {
     finance: {
         payType: 'daily', hourlyRate: 500, minHours: 1, hpd: 8,

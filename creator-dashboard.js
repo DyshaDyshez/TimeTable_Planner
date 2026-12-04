@@ -9,7 +9,7 @@ import {
 import {
     normalizeCompany, DEFAULT_COMPANY_SETTINGS, limitText,
     COMPANY_STATUS_LABELS, COMPANY_PLAN_LABELS, lightenHex
-} from './modules/company.js';
+} from './modules/company.js?v=20261203b';
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);

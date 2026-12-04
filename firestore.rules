@@ -45,13 +45,36 @@ service cloud.firestore {
       return isAdmin() && adminData().role != 'creator';
     }
 
+    // ★ Есть ли в профиле корректный (строковый) companyId.
+    function hasCompanyId() {
+      return adminData().keys().hasAny(['companyId']) &&
+        adminData().companyId is string &&
+        adminData().companyId.size() > 0;
+    }
+
+    // ★ Legacy-админ без рабочей компании (старые аккаунты до
+    // мультитенантности, например Kaudin_Igor). Для совместимости он
+    // работает с тенантом "default", где лежат его старые данные.
+    // Сюда попадают: нет companyId, пустая строка, не-строка или
+    // companyId указывает на несуществующий документ companies/*.
+    function legacyNoCompanyAdmin() {
+      return isAdmin() && adminData().role != 'creator' && (
+        !hasCompanyId() ||
+        !exists(/databases/$(database)/documents/companies/$(adminData().companyId))
+      );
+    }
+
     function myCompany() {
       return adminData().companyId;
     }
 
     // Документ принадлежит компании текущего админа
+    // (legacy-админы без companyId работают с тенантом "default")
     function sameCompany(data) {
-      return isCompanyAdmin() && data.companyId == myCompany();
+      return isAdmin() && (
+        (isCompanyAdmin() && data.companyId == myCompany()) ||
+        (legacyNoCompanyAdmin() && data.companyId == 'default')
+      );
     }
 
     // Сотруднические страницы без Firebase Auth (текущая архитектура)
@@ -61,8 +84,10 @@ service cloud.firestore {
 
     // Запись/обновление админом: и старый, и новый документ — его компании
     function adminWriteOk() {
-      return isCompanyAdmin() &&
-        request.resource.data.companyId == myCompany();
+      return isCompanyAdmin() && (
+        request.resource.data.companyId == myCompany() ||
+        (legacyNoCompanyAdmin() && request.resource.data.companyId == 'default')
+      );
     }
 
     // ============================================================
@@ -79,7 +104,9 @@ service cloud.firestore {
     //  КОМПАНИИ
     // ============================================================
     match /companies/{companyId} {
-      allow read: if isCreator() || (isCompanyAdmin() && myCompany() == companyId);
+      allow read: if isCreator() ||
+        (isCompanyAdmin() && myCompany() == companyId) ||
+        (legacyNoCompanyAdmin() && companyId == 'default');
       allow create, update, delete: if isCreator();
     }
 

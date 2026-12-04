@@ -117,6 +117,7 @@
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
         import { getFirestore, collection, getDocs, query, where, doc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
         import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+        import { normalizeCompanyId, LEGACY_FALLBACK_COMPANY_ID } from './modules/company.js?v=20261203b';
 
         const app = initializeApp(firebaseConfig);
         const db = getFirestore(app);
@@ -181,18 +182,40 @@
                     admSnap.forEach(d => adminsCache.set(d.id, { id: d.id, ...d.data() }));
                     empSnap.docs.forEach(d => employees.push({ id: d.id, ...d.data() }));
                 } else {
-                    const companyId = currentAdmin?.companyId;
-                    if (!companyId) {
-                        table.style.display = 'none';
-                        empty.style.display = 'block';
-                        empty.textContent = 'У вас нет компании.';
-                        return;
+                    // ★ companyId может быть не строкой в старых профилях;
+                    // пустой или «global» — это legacy: работаем с tenant "default".
+                    let companyId = normalizeCompanyId(currentAdmin?.companyId);
+                    if (!companyId || String(companyId).toLowerCase() === 'global') {
+                        companyId = LEGACY_FALLBACK_COMPANY_ID;
                     }
-                    const empQ = query(collection(db, 'salaryEmployees'), where('companyId', '==', companyId));
-                    const empSnap = await getDocs(empQ);
-                    const compSnap = await getDoc(doc(db, 'companies', companyId));
-                    companiesCache.set(companyId, { id: companyId, ...compSnap.data() });
-                    empSnap.docs.forEach(d => employees.push({ id: d.id, ...d.data() }));
+
+                    const readCompany = async (cid) => {
+                        const empSnap = await getDocs(query(
+                            collection(db, 'salaryEmployees'),
+                            where('companyId', '==', cid)
+                        ));
+                        let companyData = {};
+                        try {
+                            const compSnap = await getDoc(doc(db, 'companies', cid));
+                            if (compSnap.exists()) companyData = compSnap.data();
+                        } catch (e) {
+                            console.warn('Не удалось прочитать компанию:', cid, e);
+                        }
+                        return { empSnap, companyData };
+                    };
+
+                    let read;
+                    try {
+                        read = await readCompany(companyId);
+                    } catch (e) {
+                        // ★ Legacy-админ с «битым» companyId: пробуем tenant "default".
+                        console.warn('Компания профиля недоступна, пробуем default:', e);
+                        companyId = LEGACY_FALLBACK_COMPANY_ID;
+                        read = await readCompany(companyId);
+                    }
+
+                    companiesCache.set(companyId, { id: companyId, ...read.companyData });
+                    read.empSnap.docs.forEach(d => employees.push({ id: d.id, ...d.data() }));
                 }
 
                 const rows = employees.map(e => {
