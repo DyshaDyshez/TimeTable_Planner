@@ -1,12 +1,12 @@
 // config.js
 const firebaseConfig = {
-    apiKey: "AIzaSyCz0vGpRTOJxxiLzQU93PN34pvYhuUpxno",
-    authDomain: "justlink-task.firebaseapp.com",
-    databaseURL: "https://justlink-task-default-rtdb.firebaseio.com",
-    projectId: "justlink-task",
-    storageBucket: "justlink-task.firebasestorage.app",
-    messagingSenderId: "330324597396",
-    appId: "1:330324597396:web:fce9b687c11d7c8d2e7281"
+    apiKey: "AIzaSyBgmKqiZNcFzoB_LBKp1lNvyaaAE_1P6Gc",
+    authDomain: "simpleed-crm.firebaseapp.com",
+    databaseURL: "https://simpleed-crm-default-rtdb.europe-west1.firebasedatabase.app",
+    projectId: "simpleed-crm",
+    storageBucket: "simpleed-crm.firebasestorage.app",
+    messagingSenderId: "986991463135",
+    appId: "1:986991463135:web:e879917c39da74a2cf776a"
 };
 
 export { firebaseConfig };
