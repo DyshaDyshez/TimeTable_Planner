@@ -198,7 +198,7 @@ onAuthStateChanged(auth, async (user) => {
         // ★ Legacy-компании (Kaudin_Igor): ссылки и доступ не меняем.
         // Тенант "default" — это legacy-тенант, для него сохраняем прежний вид.
         const legacyCompany = legacyFallbackApplied
-            || (!isCreatorUser && currentCompanyId === LEGACY_FALLBACK_COMPANY_ID)
+            || (currentUserRole !== 'creator' && currentCompanyId === LEGACY_FALLBACK_COMPANY_ID)
             || isLegacyCompany(currentCompanyId, currentCompany?.name);
         legacyCompanyMode = legacyCompany;
         console.log('[company]', {
@@ -2160,9 +2160,14 @@ function renderRequestsBanner() {
     if (requests.length) parts.push(`${requests.length} ${pluralizeRequests(requests.length)} на ЗП`);
     if (reqsAdv.length) parts.push(`${reqsAdv.length} ${pluralizeRequests(reqsAdv.length)} на аванс`);
 
+    const names = [...requests, ...reqsAdv]
+        .map(r => `${r.employeeName} (${r.weekRange || new Date(r.createdAt).toLocaleDateString('ru-RU')})`)
+        .join(' · ');
+
+    // ★ Пересоздаём <small id="requestsBannerSub"> внутри innerHTML, иначе
+    // следующий рендер не найдёт элемент и баннер перестанет обновляться.
     text.innerHTML = `💰 ${parts.join(' · ')}
-        <small>Общая сумма: ${Math.round(totalZp + totalAdv).toLocaleString()} ${COMPANY_CURRENCY}</small>`;
-    sub.textContent = [...requests, ...reqsAdv].map(r => `${r.employeeName} (${r.weekRange || new Date(r.createdAt).toLocaleDateString('ru-RU')})`).join(' · ');
+        <small id="requestsBannerSub">Общая сумма: ${Math.round(totalZp + totalAdv).toLocaleString('ru-RU')} ${COMPANY_CURRENCY}${names ? ' · ' + escapeHtml(names) : ''}</small>`;
 
     btn.onclick = () => {
         showAllRequestsList(reqsZp, reqsAdv);

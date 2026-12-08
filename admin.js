@@ -126,9 +126,16 @@ function updateCompanyHeader(isLegacy) {
 }
 
 // ★ Показывает над формой добавления, в какую компанию попадёт сотрудник.
+// Плашка нужна только Создателю (он выбирает компанию вручную).
+// Обычный админ всегда работает в своей компании — плашку ему не показываем.
 function updateAddFormCompanyBar() {
     const bar = document.getElementById('addFormCompanyBar');
     if (!bar) return;
+
+    if (!isCreatorUser) {
+        bar.style.display = 'none';
+        return;
+    }
 
     const nameEl = document.getElementById('addFormCompanyName');
     const idEl = document.getElementById('addFormCompanyId');
