@@ -10,6 +10,7 @@ import {
     normalizeCompany, DEFAULT_COMPANY_SETTINGS, limitText,
     COMPANY_STATUS_LABELS, COMPANY_PLAN_LABELS, lightenHex
 } from './modules/company.js?v=20261203b';
+import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings } from './modules/payroll.js?v=20261209a';
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -17,6 +18,7 @@ const auth = getAuth(app);
 
 let allCompanies = [];
 let allAdmins = [];
+let currentUser = null; // ★ Текущий пользователь (creator) — для аудита/меток
 
 // ★ Экранирование пользовательских строк (название компании, email) перед
 // вставкой в innerHTML — иначе имя/почта могли внедрить HTML или скрипт.
@@ -31,6 +33,7 @@ function escapeHtml(value) {
 
 // Проверка на Создателя
 onAuthStateChanged(auth, async (user) => {
+    currentUser = user;
     const authScreen = document.getElementById('creatorAuthScreen');
     const content = document.getElementById('creatorContent');
     if (!user) {
@@ -281,7 +284,7 @@ window.switchSetTab = (tab) => {
 };
 
 // Открытие модалки настроек
-window.openSettings = (companyId) => {
+window.openSettings = async (companyId) => {
     const raw = allCompanies.find(x => x.id === companyId);
     if (!raw) return;
     const c = normalizeCompany(raw);
@@ -362,6 +365,28 @@ window.openSettings = (companyId) => {
     document.getElementById('set_tgToken').value = intg.tgToken || '';
     document.getElementById('set_tgChatId').value = intg.tgChatId || '';
     document.getElementById('set_reportTarget').value = intg.reportTarget || 'bitrix';
+
+    // ★ Настройки выплат (режим расчёта, аванс, остаток)
+    try {
+        const payrollSnap = await getDoc(doc(db, 'companyPayroll', companyId));
+        const pl = normalizePayrollSettings(payrollSnap.exists() ? payrollSnap.data() : {});
+        const adv = pl.advance || {};
+        const rem = pl.remainder || {};
+        document.getElementById('set_pay_rMode').value = pl.mode;
+        document.getElementById('set_pay_periodMode').value = 'month';
+        document.getElementById('set_pay_periodStartDay').value = pl.periodStartDay || 1;
+        document.getElementById('set_pay_advanceEnabled').checked = adv.enabled !== false;
+        document.getElementById('set_pay_advanceBasis').value = adv.basis;
+        document.getElementById('set_pay_advancePercent').value = adv.percent ?? 40;
+        document.getElementById('set_pay_advanceFixed').value = adv.fixedAmount ?? 0;
+        document.getElementById('set_pay_advanceDay').value = adv.day ?? 25;
+        document.getElementById('set_pay_advanceMonthOffset').value = String(adv.monthOffset ?? 0);
+        document.getElementById('set_pay_remDay').value = rem.day ?? 10;
+        document.getElementById('set_pay_remMonthOffset').value = String(rem.monthOffset ?? 1);
+        document.getElementById('set_pay_includeDebts').checked = pl.includeDebts !== false;
+    } catch (e) {
+        console.warn('Не удалось загрузить companyPayroll:', e);
+    }
 
     // Предпросмотр брендинга
     updateBrandPreview();
@@ -482,6 +507,32 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
             settings: newSettings,
             updatedAt: new Date().toISOString()
         });
+
+        // ★ Настройки выплат (режим расчёта, аванс, остаток)
+        const payrollDoc = {
+            companyId: companyId,
+            mode: document.getElementById('set_pay_rMode')?.value || 'weekly',
+            periodStartDay: document.getElementById('set_pay_periodMode')?.value === 'custom'
+                ? (parseInt(document.getElementById('set_pay_periodStartDay')?.value) || 1)
+                : 1,
+            advance: {
+                enabled: document.getElementById('set_pay_advanceEnabled')?.checked !== false,
+                basis: document.getElementById('set_pay_advanceBasis')?.value || 'percent',
+                percent: parseFloat(document.getElementById('set_pay_advancePercent')?.value) || 0,
+                fixedAmount: parseFloat(document.getElementById('set_pay_advanceFixed')?.value) || 0,
+                day: parseInt(document.getElementById('set_pay_advanceDay')?.value) || 25,
+                monthOffset: parseInt(document.getElementById('set_pay_advanceMonthOffset')?.value) || 0
+            },
+            remainder: {
+                day: parseInt(document.getElementById('set_pay_remDay')?.value) || 10,
+                monthOffset: parseInt(document.getElementById('set_pay_remMonthOffset')?.value) || 1
+            },
+            includeDebts: document.getElementById('set_pay_includeDebts')?.checked !== false,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser?.email || ''
+        };
+        await setDoc(doc(db, 'companyPayroll', companyId), payrollDoc, { merge: true });
+
         showToast('✅ Все настройки сохранены!');
         document.getElementById('settingsModal').classList.remove('active');
         loadData();
@@ -526,7 +577,8 @@ window.exportCompanyData = async () => {
 
     const collections = [
         'salaryEmployees', 'salaryWeeks', 'salarySettings', 'attendance',
-        'salaryRequests', 'salaryAdvanceRequests', 'salaryAdvances', 'employeeSchedule'
+        'salaryRequests', 'salaryAdvanceRequests', 'salaryAdvances', 'employeeSchedule',
+        'salaryPeriods', 'companyPayroll'
     ];
 
     const btn = window.event?.target;
@@ -609,7 +661,8 @@ window.confirmDeleteCompany = async () => {
 
     const collections = [
         'salaryEmployees', 'salaryWeeks', 'salarySettings', 'attendance',
-        'salaryRequests', 'salaryAdvanceRequests', 'salaryAdvances', 'employeeSchedule'
+        'salaryRequests', 'salaryAdvanceRequests', 'salaryAdvances', 'employeeSchedule',
+        'salaryPeriods', 'companyPayroll'
     ];
 
     try {

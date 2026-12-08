@@ -822,6 +822,9 @@ window.deleteEmployee = async (id) => {
         const schedSnap = await getDocs(scoped('employeeSchedule'));
         for (const d of schedSnap.docs) await deleteDoc(d.ref);
 
+        const periodSnap = await getDocs(scoped('salaryPeriods'));
+        for (const d of periodSnap.docs) await deleteDoc(d.ref);
+
         const settingsRef = doc(db, 'salarySettings', id);
         await deleteDoc(settingsRef).catch(() => {});
 

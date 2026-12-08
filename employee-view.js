@@ -11,6 +11,7 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
+import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings, getMonthKeyFromDate, getMonthRange, getWeekKeyUTC, getWeeksForMonth, getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay } from './modules/payroll.js?v=20261209a';
 
 const { db, doc, getDoc, collection, query, where, getDocs } = window;
 
@@ -36,6 +37,7 @@ let employeeName = 'Сотрудник';
 let employeeCompanyId = null; // ★ Компания сотрудника — сужает все запросы
 let employeeBlockedByCompany = false; // ★ Deep-link с чужой компанией → блокировка
 let allAttendance = {};  // ключ 'YYYY-MM-DD' → [logs]
+let companyPayroll = { ...DEFAULT_PAYROLL_SETTINGS }; // ★ Настройки выплат компании (monthly mode)
 let settings = { 
     rDay: 3000, 
     rExtra: 3500, 
@@ -54,15 +56,6 @@ const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 // УТИЛИТЫ
 // ============================================
 function getUTCDateStr(date) { return new Date(date).toISOString().slice(0, 10); }
-
-function getWeekKeyUTC(date) {
-    const d = new Date(date);
-    const day = d.getUTCDay() || 7;
-    d.setUTCDate(d.getUTCDate() + 4 - day);
-    const y = d.getUTCFullYear();
-    const week = Math.ceil(((d - Date.UTC(y, 0, 1)) / 864e5 + 1) / 7);
-    return `${y}-W${String(week).padStart(2, '0')}`;
-}
 
 function getWeekDatesUTC(offset) {
     const today = new Date();
@@ -143,6 +136,7 @@ async function loadSettings() {
                 sundayBonusAmount: data.sundayBonusAmount || 1000
             };
             cur = settings.currency || '₽';
+            settings.payroll = data.payroll || null;
         }
         const ids = ['rDay','rExtra','rOt1','rOt2','otLimit'];
         ids.forEach(id => {
@@ -150,6 +144,33 @@ async function loadSettings() {
             if (el) el.value = settings[id];
         });
     } catch (e) { console.warn(e); }
+}
+
+/** Настройки выплат с персональным переопределением сотрудника. */
+function getEmployeePayroll() {
+    const companyP = normalizePayrollSettings(companyPayroll);
+    const empP = settings.payroll ? normalizePayrollSettings(settings.payroll, companyP) : companyP;
+    const mergedRaw = {
+        ...companyP,
+        ...empP,
+        advance: { ...companyP.advance, ...(empP.advance || {}) },
+        remainder: { ...companyP.remainder, ...(empP.remainder || {}) }
+    };
+    return normalizePayrollSettings(mergedRaw);
+}
+
+async function loadCompanyPayrollForEmployee() {
+    try {
+        const cid = employeeCompanyId || currentCompanyId;
+        const snap = await getDoc(doc(db, 'companyPayroll', cid));
+        companyPayroll = normalizePayrollSettings(snap.exists() ? snap.data() : {});
+    } catch (e) {
+        companyPayroll = { ...DEFAULT_PAYROLL_SETTINGS };
+    }
+}
+
+function isMonthlyPayroll() {
+    return normalizePayrollSettings(companyPayroll).mode === 'monthly';
 }
 
 async function loadAttendance() {
@@ -582,19 +603,83 @@ async function refreshWeek() {
     update();
 }
 
+// ============================================
+// ★ МЕСЯЧНЫЙ РЕЖИМ (просмотр сотрудником)
+// ============================================
+async function renderEmployeeMonthly() {
+    const container = document.getElementById('employeeMonthlyPay');
+    if (!container) return;
+
+    const payroll = getEmployeePayroll();
+    const monthInfo = getMonthRange(0);
+    const weeks = getWeeksForMonth(0);
+    const monthKey = getMonthKeyFromDate(monthInfo.start);
+
+    const weekStats = [];
+    for (const w of weeks) {
+        const weekData = await getWeekData(w.weekKey, w.dates);
+        const calcSettings = { ...settings, ...(payroll || {}) };
+        const s = calculateWeekPay(weekData, calcSettings);
+        s.mondayDay = w.dates[0].getUTCDate();
+        weekStats.push(s);
+    }
+
+    const pay = computePeriodPay({ weekStats, settings: { ...settings, ...(payroll || {}) }, payroll, activeDebt: 0 });
+    const advPlannedDate = getPayoutDate(monthKey, payroll.advance.day, payroll.advance.monthOffset);
+    const remPlannedDate = getPayoutDate(monthKey, payroll.remainder.day, payroll.remainder.monthOffset);
+
+    let periodRec = null;
+    try {
+        const d = await getDoc(doc(db, 'salaryPeriods', `${EMPLOYEE_ID}_${monthKey}`));
+        if (d.exists()) {
+            const data = d.data();
+            periodRec = {
+                advance: data.advance || null,
+                remainder: data.remainder || null,
+                status: data.status || null,
+                debtRepaid: data.debtRepaid
+            };
+        }
+    } catch (e) { /* период может не существовать */ }
+
+    const advanceStatus = getPayoutStatus(pay.advanceAmount, periodRec?.advance, advPlannedDate);
+    const remainderStatus = getPayoutStatus(pay.remainderAmount, periodRec?.remainder, remPlannedDate);
+
+    container.innerHTML = `
+        <div style="margin-bottom:14px;padding:16px;border:1px solid var(--line);border-radius:12px;background:rgba(255,181,46,.04);">
+            <div style="font-size:.75rem;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:8px;">📅 Расчёт за месяц</div>
+            <div style="font-size:1.6rem;font-weight:800;color:var(--amber);">${Math.round(pay.accrued).toLocaleString()} ${cur}</div>
+            <div style="font-size:.8rem;color:var(--mut);margin-top:4px;">
+                начислено за ${monthKey.replace('-', '.')} · ${Math.round(pay.days)} дн · ${Number(pay.hours).toFixed(1).replace('.', ',')} ч · перераб. ${Number(pay.ot).toFixed(1).replace('.', ',')} ч
+            </div>
+            <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; font-size:.85rem;">
+                <div>Аванс: <b>${Math.round(pay.advanceAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[advanceStatus] || ''})</span></div>
+                <div>Остаток: <b>${Math.round(pay.remainderAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[remainderStatus] || ''})</span></div>
+                <div>К выплате: <b style="color:var(--teal)">${Math.round(pay.netValue).toLocaleString()} ${cur}</b></div>
+            </div>
+        </div>
+    `;
+}
+
 async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
     await loadEmployeeInfo();
     if (employeeBlockedByCompany) return; // ★ Данные чужой компании не грузим
     await loadSettings();
     await loadAttendance();
+    await loadCompanyPayrollForEmployee();
     buildUI();
     updateStatsLink();
-    await refreshWeek();
+
+    if (isMonthlyPayroll()) {
+        await renderEmployeeMonthly();
+    } else {
+        await refreshWeek();
+    }
     await renderEmployeeFinance();
 
-    document.getElementById('weekPrev').addEventListener('click', async () => { currentWeekOffset--; await refreshWeek(); });
-    document.getElementById('weekNext').addEventListener('click', async () => { currentWeekOffset++; await refreshWeek(); });
+    document.getElementById('weekPrev').addEventListener('click', async () => { if (!isMonthlyPayroll()) { currentWeekOffset--; await refreshWeek(); } });
+    document.getElementById('weekNext').addEventListener('click', async () => { if (!isMonthlyPayroll()) { currentWeekOffset++; await refreshWeek(); } });
     document.getElementById('weekToday').addEventListener('click', async () => { currentWeekOffset = 0; await refreshWeek(); });
 
     document.getElementById('copyBtn').addEventListener('click', async () => {

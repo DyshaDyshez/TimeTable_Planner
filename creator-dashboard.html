@@ -331,6 +331,76 @@
                     <input type="checkbox" id="set_premiumEnabled" checked>
                     <label for="set_premiumEnabled">Разрешить ручные премии/корректировки</label>
                 </div>
+                <div class="set-section-title">💵 Режим и выплаты ЗП</div>
+                <div class="settings-grid">
+                    <div class="field">
+                        <label>Режим расчёта ЗП</label>
+                        <select id="set_pay_rMode">
+                            <option value="weekly">По неделям</option>
+                            <option value="monthly">По месяцам</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Период расчёта</label>
+                        <select id="set_pay_periodMode">
+                            <option value="month">Календарный месяц (1 — последнее число)</option>
+                            <option value="custom">Свой период</option>
+                        </select>
+                    </div>
+                    <div class="field" id="set_pay_periodStartField" style="display:none;">
+                        <label>День начала периода</label>
+                        <input type="number" id="set_pay_periodStartDay" value="1" min="1" max="28">
+                    </div>
+                    <div class="field">
+                        <label>Включить аванс</label>
+                        <input type="checkbox" id="set_pay_advanceEnabled" checked>
+                    </div>
+                    <div class="field">
+                        <label>База аванса</label>
+                        <select id="set_pay_advanceBasis">
+                            <option value="percent">Процент от начисленного</option>
+                            <option value="fixed">Фиксированная сумма</option>
+                            <option value="halfMonth">По факту первой половины</option>
+                            <option value="none">Без аванса</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Процент аванса от начисленного (%)</label>
+                        <input type="number" id="set_pay_advancePercent" value="40" step="0.5" min="0" max="100">
+                    </div>
+                    <div class="field">
+                        <label>Фиксированный аванс (₽)</label>
+                        <input type="number" id="set_pay_advanceFixed" value="0" step="10" min="0">
+                    </div>
+                    <div class="field">
+                        <label>Дата аванса (день месяца)</label>
+                        <input type="number" id="set_pay_advanceDay" value="25" step="1" min="1" max="28">
+                    </div>
+                    <div class="field">
+                        <label>Смещение аванса относительно расчётного месяца</label>
+                        <select id="set_pay_advanceMonthOffset">
+                            <option value="0">Текущий месяц</option>
+                            <option value="1">Следующий месяц</option>
+                            <option value="-1">Прошлый месяц</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Дата остатка (день месяца)</label>
+                        <input type="number" id="set_pay_remDay" value="10" step="1" min="1" max="28">
+                    </div>
+                    <div class="field">
+                        <label>Смещение остатка относительно расчётного месяца</label>
+                        <select id="set_pay_remMonthOffset">
+                            <option value="0">Текущий месяц</option>
+                            <option value="1">Следующий месяц</option>
+                            <option value="-1">Прошлый месяц</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Учитывать долги при выплате</label>
+                        <input type="checkbox" id="set_pay_includeDebts" checked>
+                    </div>
+                </div>
             </div>
 
             <!-- ВКЛАДКА: ВРЕМЯ -->

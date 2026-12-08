@@ -232,6 +232,37 @@ service cloud.firestore {
       allow delete: if canDeleteTenant(resource);
     }
 
+    // ============================================================
+    //  ★ НОВАЯ КОЛЛЕКЦИЯ: companyPayroll — настройки выплат компании
+    //  (режим расчёта ЗП: weekly/monthly, аванс, остаток, даты).
+    //  Создают/менять: создатель и админ этой компании.
+    //  Читать: члены тенанта + сотруднические страницы (график выплат).
+    // ============================================================
+    match /companyPayroll/{companyId} {
+      allow read: if publicEmployee() ||
+        isCreator() ||
+        (isCompanyAdmin() && myCompany() == companyId) ||
+        (legacyNoCompanyAdmin() && companyId == 'default');
+      allow create, update: if isCreator() ||
+        (isCompanyAdmin() && myCompany() == companyId) ||
+        (legacyNoCompanyAdmin() && companyId == 'default');
+      allow delete: if isCreator();
+    }
+
+    // ============================================================
+    //  ★ НОВАЯ КОЛЛЕКЦИЯ: salaryPeriods — платёжные периоды
+    //  сотрудника (аванс / остаток / статусы выплат за расчётный месяц).
+    //  docId = {employeeId}_{YYYY-MM}
+    //  Чтение: своего админа, создатель и сотруднические страницы.
+    //  Запись: создатель или админ своей компании.
+    // ============================================================
+    match /salaryPeriods/{docId} {
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk();
+      allow update: if isCreator() || adminUpdateOk();
+      allow delete: if canDeleteTenant(resource) || publicEmployee();
+    }
+
     // Прочее (служебные настройки интеграций и т.п.) — только создатель
     match /settings/{docId} {
       allow read, write: if isCreator();
