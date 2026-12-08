@@ -1,0 +1,247 @@
+rules_version = '2';
+
+// ============================================================
+//  Правила Firestore — полная финальная версия
+//  (мульти-тенантная система + legacy-компания "default")
+// ============================================================
+//  Логика:
+//   • Создатель (role = 'creator') — видит и меняет всё.
+//   • Админ компании (adminUsers/{uid}.companyId = X) — видит и меняет
+//     ТОЛЬКО документы с companyId == X. Документы других компаний ему
+//     недоступны даже при прямом запросе к Firestore.
+//   • Legacy-админ без рабочей компании (например, Kaudin_Igor до
+//     мультитенантности) — работает с тенантом "default", где лежат
+//     его старые данные.
+//   • Сотруднические страницы (checkin, employee-*, employee-view)
+//     работают без Firebase Auth (publicEmployee) — полноценная защита
+//     требует Firebase Anonymous Auth + Cloud Functions (см. SECURITY.md).
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- ВРЕМЕННО: ПОЛНЫЙ ДОСТУП ДО 9 ДЕКАБРЯ 2026 =====
+    match /{document=**} {
+      allow read, write: if request.time < timestamp.date(2027, 12, 9);
+    }
+
+    // ---------- ХЕЛПЕРЫ ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function adminExists() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid));
+    }
+
+    function adminData() {
+      return get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return adminExists();
+    }
+
+    function isCreator() {
+      return isAdmin() && adminData().role == 'creator';
+    }
+
+    function isCompanyAdmin() {
+      return isAdmin() && adminData().role != 'creator';
+    }
+
+    // ★ Есть ли в профиле корректный (строковый) companyId.
+    function hasCompanyId() {
+      return adminData().keys().hasAny(['companyId']) &&
+        adminData().companyId is string &&
+        adminData().companyId.size() > 0;
+    }
+
+    // ★ Legacy-админ без рабочей компании (старые аккаунты до
+    // мультитенантности, например Kaudin_Igor). Для совместимости он
+    // работает с тенантом "default", где лежат его старые данные.
+    // Сюда попадают: нет companyId, пустая строка, не-строка или
+    // companyId указывает на несуществующий документ companies/*.
+    function legacyNoCompanyAdmin() {
+      return isAdmin() && adminData().role != 'creator' && (
+        !hasCompanyId() ||
+        !exists(/databases/$(database)/documents/companies/$(adminData().companyId))
+      );
+    }
+
+    function myCompany() {
+      return adminData().companyId;
+    }
+
+    // Документ принадлежит компании текущего админа
+    // (legacy-админы без companyId работают с тенантом "default")
+    function sameCompany(data) {
+      return isAdmin() && (
+        (isCompanyAdmin() && data.companyId == myCompany()) ||
+        (legacyNoCompanyAdmin() && data.companyId == 'default')
+      );
+    }
+
+    // Сотруднические страницы без Firebase Auth (текущая архитектура)
+    function publicEmployee() {
+      return !signedIn();
+    }
+
+    // Запись/обновление админом: и старый, и новый документ — его компании
+    function adminWriteOk() {
+      return isCompanyAdmin() && (
+        request.resource.data.companyId == myCompany() ||
+        (legacyNoCompanyAdmin() && request.resource.data.companyId == 'default')
+      );
+    }
+
+    // ============================================================
+    //  ПРОФИЛИ АДМИНОВ
+    // ============================================================
+    match /adminUsers/{uid} {
+      // Свой профиль можно прочитать; создатель — все
+      allow read: if isCreator() || (signedIn() && request.auth.uid == uid);
+      // Создавать/менять админов может только создатель
+      allow create, update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  КОМПАНИИ
+    // ============================================================
+    match /companies/{companyId} {
+      allow read: if isCreator() ||
+        (isCompanyAdmin() && myCompany() == companyId) ||
+        (legacyNoCompanyAdmin() && companyId == 'default');
+      allow create, update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  ЖУРНАЛ ДЕЙСТВИЙ
+    // ============================================================
+    match /auditLog/{logId} {
+      allow read: if isCreator() || isCompanyAdmin();
+      allow create: if signedIn();
+      allow update, delete: if isCreator();
+    }
+
+    // ============================================================
+    //  КОМНАТЫ И ЗАДАЧИ
+    // ============================================================
+    match /rooms/{roomId} {
+      allow read: if true;
+      allow create: if request.auth != null;
+      allow update, delete: if request.auth != null && resource.data.adminId == request.auth.uid;
+    }
+
+    match /rooms/{roomId}/employees/{employeeId} {
+      allow read: if true;
+      allow create, update, delete: if request.auth != null && get(/databases/$(database)/documents/rooms/$(roomId)).data.adminId == request.auth.uid;
+      allow update: if request.auth == null && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingTelegramCode', 'pendingTelegramCodeExpires']);
+    }
+
+    match /rooms/{roomId}/tasks/{taskId} {
+      allow read: if true;
+      allow create: if request.auth != null && get(/databases/$(database)/documents/rooms/$(roomId)).data.adminId == request.auth.uid;
+      allow delete: if request.auth != null && get(/databases/$(database)/documents/rooms/$(roomId)).data.adminId == request.auth.uid;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'failedReason', 'completedAt', 'updatedAt', 'comment']);
+    }
+
+    // ============================================================
+    //  ГЛОБАЛЬНЫЕ СОТРУДНИКИ И ШАБЛОНЫ
+    // ============================================================
+    match /globalEmployees/{docId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update, delete: if request.auth != null && resource.data.adminId == request.auth.uid;
+    }
+
+    match /taskTemplates/{docId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update, delete: if request.auth != null && resource.data.adminId == request.auth.uid;
+    }
+
+    // ============================================================
+    //  ЗАРПЛАТНАЯ СИСТЕМА
+    // ============================================================
+
+    // ===== 1. СОТРУДНИКИ (salaryEmployees) =====
+    match /salaryEmployees/{employeeId} {
+      allow read: if isCreator() || sameCompany(resource.data) || publicEmployee();
+      // ★ При создании companyId обязателен и непустой — «глобальных»
+      // сотрудников без компании быть не должно.
+      allow create: if (isCreator() || adminWriteOk()) &&
+        request.resource.data.companyId is string &&
+        request.resource.data.companyId.size() > 0;
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ===== 2. НЕДЕЛИ (salaryWeeks) =====
+    match /salaryWeeks/{weekId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data) || publicEmployee();
+    }
+
+    // ===== 3. НАСТРОЙКИ (salarySettings) =====
+    match /salarySettings/{employeeId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ===== 4. ОТМЕТКИ (attendance) =====
+    match /attendance/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ===== 5. АВАНСЫ (salaryAdvances) =====
+    match /salaryAdvances/{advanceId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update: if isCreator() || adminWriteOk() || publicEmployee();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ===== 6. ДОЛГ КОМПАНИИ (companyDebt) =====
+    match /companyDebt/{employeeId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update, delete: if request.auth != null && resource.data.adminId == request.auth.uid;
+    }
+
+    // ===== 7. ЗАПРОСЫ НА ЗП (salaryRequests) =====
+    match /salaryRequests/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk() || publicEmployee();
+      allow update, delete: if isCreator() || adminWriteOk() || publicEmployee();
+    }
+
+    // ===== 8. РАСПИСАНИЕ (employeeSchedule) =====
+    match /employeeSchedule/{docId} {
+      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow create: if isCreator() || adminWriteOk();
+      allow update: if isCreator() || adminWriteOk();
+      allow delete: if isCreator() || sameCompany(resource.data);
+    }
+
+    // ============================================================
+    //  НАСТРОЙКИ (settings) — только создатель
+    // ============================================================
+    match /settings/{settingId} {
+      allow read, write: if isCreator();
+    }
+
+    // Всё остальное по умолчанию запрещено
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

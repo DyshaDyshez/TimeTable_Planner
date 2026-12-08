@@ -187,6 +187,52 @@
         let currentEmployeeName = '';
         let currentEmployeeCompanyId = null;
 
+        // ★ Cooldown отметок: повторная отметка для сотрудника в течение
+        // 60 секунд после предыдущей игнорируется (защита от дублей/спама).
+        const ATTENDANCE_COOLDOWN_MS = 60 * 1000;
+        const lastAttendanceMarkTsByEmployee = {};
+
+        function attendanceCooldownActive(employeeId) {
+            if (!employeeId) return false;
+            const last = lastAttendanceMarkTsByEmployee[employeeId] || 0;
+            if (!last) return false;
+            return (Date.now() - last) < ATTENDANCE_COOLDOWN_MS;
+        }
+
+        // ★ Защита от «отметок из страницы, которая лежала в фоне».
+        // Если вкладка была загружена до того, как стала видимой (например,
+        // браузер открыл её в фоне при сканировании, а показал позже), мы
+        // считаем отметку «старой» и не отправляем запрос в Firestore.
+        const STALE_PAGE_THRESHOLD_MS = 60 * 1000;
+        let isStalePage = false;
+
+        function initStalePageGuard() {
+            const nav = performance.getEntriesByType('navigation')[0];
+            const pageLoadTime = nav ? (nav.responseEnd || performance.now()) : performance.now();
+
+            const evaluateStaleness = () => {
+                const now = performance.now();
+                // Если вкладка стала видимой значительно позже, чем была загружена,
+                // — это признак фонового открытия: считаем страницу «старой».
+                if (now - pageLoadTime > STALE_PAGE_THRESHOLD_MS) {
+                    isStalePage = true;
+                }
+            };
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    evaluateStaleness();
+                }
+            });
+
+            // Если страница открыта и сразу видима — просто проверяем сразу.
+            if (document.visibilityState === 'visible') {
+                evaluateStaleness();
+            }
+        }
+
+        initStalePageGuard();
+
         // ★ Контекст компании/сотрудника из URL (deep-link), например:
         //    checkin.html?company=<companyId>  — PIN поиска только внутри компании
         //    checkin.html?employee=<employeeId> — сразу открыть этого сотрудника
@@ -335,10 +381,40 @@
         // ============================================
         // ОСНОВНАЯ ЛОГИКА ОТМЕТКИ
         // ============================================
+        // Один запрос отметки одновременно не должен давать дубль
+        let attendanceInFlight = false;
+
         async function performAttendance(employeeId) {
+            // ★ Если уже идёт отметка — повторная отметка отклоняем.
+            if (attendanceInFlight) {
+                console.log(`⏸️ Cooldown: отметка для ${employeeId} отклонена (уже идёт предыдущая).`);
+                return;
+            }
+
+            // ★ Если страница была открыта давно (например, браузер загрузил
+            // её в фоне, а показал позже) — не отправляем запрос на отметку.
+            if (isStalePage) {
+                console.log('⏸️ Отметка отклонена: страница была загружена давно (фон) и стала видимой позже.');
+                setStatus('error', 'Страница была открыта давно — отметка отклонена.');
+                subText.textContent = 'Не отправляем отметку из «старой» загрузки.';
+                debugInfo.textContent = '⏸️ Страница была в фоне — отметка не отправлена.';
+                return;
+            }
+
+            // ★ Cooldown: повторная отметка в течение 60 секунд игнорируется.
+            if (attendanceCooldownActive(employeeId)) {
+                console.log(`⏸️ Cooldown: повторная отметка для ${employeeId} отклонена (< ${ATTENDANCE_COOLDOWN_MS} мс от предыдущей).`);
+                setStatus('error', 'Отметка отклонена: повторная отметка в течение 60 секунд.');
+                subText.textContent = 'Повторная отметка игнорируется.';
+                debugInfo.textContent = `⏸️ Cooldown: повтор отметки отклонён (< ${ATTENDANCE_COOLDOWN_MS} мс).`;
+                return;
+            }
+
             setStatus('loading', 'Загрузка...');
             debugInfo.textContent = '⏳ Проверка...';
             historyList.innerHTML = '';
+
+            attendanceInFlight = true;
 
             try {
                 const today = new Date();
@@ -393,6 +469,7 @@
 
                 debugInfo.textContent = `📝 ${type} | ${dateStr} | ${weekKey} | ID: ${docRef.id}`;
                 console.log('✅ Отметка сохранена:', { employeeId, type, dateStr, weekKey, timestamp });
+                lastAttendanceMarkTsByEmployee[employeeId] = Date.now();
 
                 // ★★ Показываем финальный экран и пытаемся закрыть/очистить
                 showFinalScreenAndClose(type, timeStr);
@@ -404,6 +481,8 @@
                 subText.textContent = 'Попробуйте ещё раз.';
                 debugInfo.textContent = '❌ ' + error.message;
                 // При ошибке НЕ закрываем — сотрудник должен видеть проблему
+            } finally {
+                attendanceInFlight = false;
             }
         }
 
