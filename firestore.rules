@@ -8,6 +8,9 @@ rules_version = '2';
 //   • Админ компании (adminUsers/{uid}.companyId = X) — видит и меняет
 //     ТОЛЬКО документы с companyId == X. Документы других компаний ему
 //     недоступны даже при прямом запросе к Firestore.
+//   • Legacy-админ без рабочей компании (например, Kaudin_Igor до
+//     мультитенантности) — работает с тенантом "default", где лежат
+//     его старые данные.
 //   • Сотруднические страницы (checkin.html, employee.html,
 //     employee-stats.html, employee-view.html) в текущей архитектуре
 //     работают без входа в Firebase. Для них оставлен доступ
@@ -18,11 +21,6 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // ---------- ВРЕМЕННО: ПОЛНЫЙ ДОСТУП ДО 9 ДЕКАБРЯ 2026 =====
-    match /{document=**} {
-      allow read, write: if request.time < timestamp.date(2027, 12, 9);
-    }
 
     // ---------- ХЕЛПЕРЫ ----------
     function signedIn() {
@@ -74,9 +72,10 @@ service cloud.firestore {
     }
 
     // Документ принадлежит компании текущего админа
-    // (legacy-админы без companyId работают с тенантом "default")
+    // (legacy-админы без companyId работают с тенантом "default").
+    // data может быть null для несуществующего документа.
     function sameCompany(data) {
-      return isAdmin() && (
+      return isAdmin() && data != null && (
         (isCompanyAdmin() && data.companyId == myCompany()) ||
         (legacyNoCompanyAdmin() && data.companyId == 'default')
       );
@@ -87,11 +86,44 @@ service cloud.firestore {
       return !signedIn();
     }
 
-    // Запись/обновление админом: и старый, и новый документ — его компании
-    function adminWriteOk() {
+    // Чтение документа компании: сотруднические страницы, создатель
+    // или админ своей компании. resource == null — документа нет.
+    // Админу разрешаем «прочитать» отсутствующий документ (вернётся 404):
+    // это нужно для getDoc перед созданием (например, расписание дня).
+    // Данных при этом не раскрывается — документа просто нет.
+    function canReadTenant(res) {
+      return publicEmployee() ||
+        isCreator() ||
+        (res != null && sameCompany(res.data)) ||
+        (res == null && isAdmin());
+    }
+
+    // Удаление документа компании: создатель или админ своей компании.
+    function canDeleteTenant(res) {
+      return isCreator() ||
+        (res != null && sameCompany(res.data));
+    }
+
+    // Создание админом: НОВЫЙ документ обязан принадлежать его компании.
+    function adminCreateOk() {
       return isCompanyAdmin() && (
         request.resource.data.companyId == myCompany() ||
         (legacyNoCompanyAdmin() && request.resource.data.companyId == 'default')
+      );
+    }
+
+    // Обновление админом: И старый, И новый документ обязаны
+    // принадлежать его компании. Иначе админ мог бы «перетащить»
+    // документ чужой компании в свою, просто переписав companyId.
+    function adminUpdateOk() {
+      return (
+        isCompanyAdmin() &&
+        resource.data.companyId == myCompany() &&
+        request.resource.data.companyId == myCompany()
+      ) || (
+        legacyNoCompanyAdmin() &&
+        resource.data.companyId == 'default' &&
+        request.resource.data.companyId == 'default'
       );
     }
 
@@ -130,14 +162,14 @@ service cloud.firestore {
     //  создатель и сотруднические страницы (для входа по PIN).
     // ============================================================
     match /salaryEmployees/{docId} {
-      allow read: if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow read: if canReadTenant(resource);
       // ★ При создании companyId обязателен и непустой — «глобальных»
       // сотрудников без компании быть не должно.
-      allow create: if (isCreator() || adminWriteOk()) &&
+      allow create: if (isCreator() || adminCreateOk()) &&
         request.resource.data.companyId is string &&
         request.resource.data.companyId.size() > 0;
-      allow update: if isCreator() || adminWriteOk();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow update: if isCreator() || adminUpdateOk();
+      allow delete: if canDeleteTenant(resource);
     }
 
     // ============================================================
@@ -149,52 +181,55 @@ service cloud.firestore {
     // ============================================================
 
     match /salaryWeeks/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk() || publicEmployee();
-      allow delete: if isCreator() || sameCompany(resource.data) || publicEmployee();
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk() || publicEmployee();
+      allow delete: if canDeleteTenant(resource) || publicEmployee();
     }
 
     match /salarySettings/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk() || publicEmployee();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk() || publicEmployee();
+      allow delete: if canDeleteTenant(resource);
     }
 
     match /attendance/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk();
+      allow delete: if canDeleteTenant(resource);
     }
 
     match /salaryRequests/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk() || publicEmployee();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk() || publicEmployee();
+      allow delete: if canDeleteTenant(resource);
     }
 
     match /salaryAdvanceRequests/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk() || publicEmployee();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk() || publicEmployee();
+      allow delete: if canDeleteTenant(resource);
     }
 
+    // ★ Сотрудник из личного кабинета может погасить/удалить свой аванс
+    // (employee.js → repayEmployeeAdvance / deleteEmployeeAdvance),
+    // поэтому update/delete разрешены и без Firebase Auth.
     match /salaryAdvances/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk() || publicEmployee();
-      allow update: if isCreator() || adminWriteOk() || publicEmployee();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk() || publicEmployee();
+      allow update: if isCreator() || adminUpdateOk() || publicEmployee();
+      allow delete: if canDeleteTenant(resource) || publicEmployee();
     }
 
     match /employeeSchedule/{docId} {
-      allow read:   if isCreator() || sameCompany(resource.data) || publicEmployee();
-      allow create: if isCreator() || adminWriteOk();
-      allow update: if isCreator() || adminWriteOk();
-      allow delete: if isCreator() || sameCompany(resource.data);
+      allow read:   if canReadTenant(resource);
+      allow create: if isCreator() || adminCreateOk();
+      allow update: if isCreator() || adminUpdateOk();
+      allow delete: if canDeleteTenant(resource);
     }
 
     // Прочее (служебные настройки интеграций и т.п.) — только создатель
