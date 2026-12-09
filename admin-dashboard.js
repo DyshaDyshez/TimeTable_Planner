@@ -165,6 +165,8 @@ let isRendering = false;
 let renderTimeout = null;
 let isSaving = false;
 let scheduleTableReady = false;
+let salaryPeriodsListenerStarted = false; // ★ лениво подписываемся на периоды при помесячном режиме
+let scheduleListenerStarted = false;       // ★ лениво подписываемся на расписание при открытии вкладки
 
 // ============================================
 // АВТОРИЗАЦИЯ
@@ -414,6 +416,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
         if (btn.dataset.tab === 'attendance') renderAttendance();
         if (btn.dataset.tab === 'schedule') {
             scheduleTableReady = true;
+            ensureScheduleListener();
             renderSchedule();
         }
     });
@@ -488,8 +491,9 @@ function registerListenersInner() {
     }, (e) => showNotification('❌ Ошибка загрузки настроек: ' + e.message, true));
     unsubscribers.push(_uSalarySettings);
 
-    // ★ Запросы на ЗП — только своей компании
-    const _uSalaryRequests = onSnapshot(companyFilter('salaryRequests'), (snapshot) => {
+    // ★ Запросы на ЗП — только своей компании (подписки включаем только при включённом модуле)
+    if (moduleEnabled(currentCompany, 'requests')) {
+        const _uSalaryRequests = onSnapshot(companyFilter('salaryRequests'), (snapshot) => {
         allRequests = {};
         snapshot.forEach(docSnap => {
             const data = docSnap.data();
@@ -502,6 +506,7 @@ function registerListenersInner() {
         scheduleRender();
     }, (e) => showNotification('❌ Ошибка загрузки запросов: ' + e.message, true));
     unsubscribers.push(_uSalaryRequests);
+    }
 
     // ★ Запросы на аванс — только своей компании
     const _uSalaryAdvanceRequests = onSnapshot(companyFilter('salaryAdvanceRequests'), (snapshot) => {
@@ -518,24 +523,28 @@ function registerListenersInner() {
     unsubscribers.push(_uSalaryAdvanceRequests);
 
     // ★ Активные авансы — только своей компании, агрегируем по сотруднику
-    const _uSalaryAdvances = onSnapshot(companyFilter('salaryAdvances'), (snapshot) => {
+    // Подписки на запреты/авансы включаем только при включённом модуле.
+    if (moduleEnabled(currentCompany, 'advances')) {
+        const _uSalaryAdvances = onSnapshot(companyFilter('salaryAdvances'), (snapshot) => {
         allAdvances = {};
         snapshot.forEach(docSnap => {
             const data = docSnap.data();
-            if (data.status !== 'active') return;
-            const empId = data.employeeId;
-            if (!empId) return;
-            if (!allAdvances[empId]) allAdvances[empId] = { total: 0, items: [] };
-            const remaining = data.remainingAmount !== undefined
-                ? Number(data.remainingAmount) || 0
-                : Number(data.amount) || 0;
-            allAdvances[empId].total += remaining;
-            allAdvances[empId].items.push({ id: docSnap.id, ...data, remainingAmount: remaining });
+            if (data.status === 'active') {
+                const empId = data.employeeId;
+                if (!empId) return;
+                if (!allAdvances[empId]) allAdvances[empId] = { total: 0, items: [] };
+                const remaining = data.remainingAmount !== undefined
+                    ? Number(data.remainingAmount) || 0
+                    : Number(data.amount) || 0;
+                allAdvances[empId].total += remaining;
+                allAdvances[empId].items.push({ id: docSnap.id, ...data, remainingAmount: remaining });
+            }
         });
         window.__allAdvances = allAdvances;
         scheduleRender();
     }, (e) => showNotification('❌ Ошибка загрузки авансов: ' + e.message, true));
     unsubscribers.push(_uSalaryAdvances);
+    }
 
     // ★ Настройки выплат компании (помесячный режим, даты аванс/остаток)
     const _uCompanyPayroll = onSnapshot(doc(db, 'companyPayroll', currentCompanyId), (snap) => {
@@ -544,7 +553,26 @@ function registerListenersInner() {
     }, (e) => console.warn('companyPayroll listener error:', e));
     unsubscribers.push(_uCompanyPayroll);
 
-    // ★ Платёжные периоды (аванс / остаток) — только своей компании
+    // ★ Платёжные периоды (аванс / остаток) — подписка ленивая, только в помесячном режиме.
+    ensureSalaryPeriodsListener();
+
+    // (подписка на расписание — ленивая, включается по клику на вкладку)
+}
+
+// Перезапуск слушателей под новую компанию (без наложения подписок)
+function stopListeners() {
+    unsubscribers.forEach(u => { try { u(); } catch (e) {} });
+    unsubscribers = [];
+    salaryPeriodsListenerStarted = false;
+    scheduleListenerStarted = false;
+}
+
+// ★ Ленивая подписка на платёжные периоды: достаточно в периоде (currentPayroll).
+function ensureSalaryPeriodsListener() {
+    if (salaryPeriodsListenerStarted) return;
+    if (!currentCompanyId) return;
+    if (!isMonthlyPayroll()) return;
+    salaryPeriodsListenerStarted = true;
     const _uSalaryPeriods = onSnapshot(companyFilter('salaryPeriods'), (snapshot) => {
         allPeriods = {};
         snapshot.forEach(docSnap => {
@@ -558,8 +586,14 @@ function registerListenersInner() {
         scheduleRender();
     }, (e) => console.warn('salaryPeriods listener error:', e));
     unsubscribers.push(_uSalaryPeriods);
+}
 
-    // ★ Расписание — только своей компании
+// ★ Ленивая подписка на расписание: включается при открытии вкладки «Расписание».
+function ensureScheduleListener() {
+    if (scheduleListenerStarted) return;
+    if (!currentCompanyId) return;
+    if (!moduleEnabled(currentCompany, 'schedule')) return;
+    scheduleListenerStarted = true;
     const _uEmployeeSchedule = onSnapshot(companyFilter('employeeSchedule'), (snapshot) => {
         allSchedules = {};
         snapshot.forEach(docSnap => {
@@ -571,12 +605,6 @@ function registerListenersInner() {
         scheduleRender();
     }, (e) => showNotification('❌ Ошибка загрузки расписания: ' + e.message, true));
     unsubscribers.push(_uEmployeeSchedule);
-}
-
-// Перезапуск слушателей под новую компанию (без наложения подписок)
-function stopListeners() {
-    unsubscribers.forEach(u => { try { u(); } catch (e) {} });
-    unsubscribers = [];
 }
 
 // Загрузка всех компаний (нужна, например, создателю для переключения)
@@ -699,7 +727,10 @@ function renderAll() {
         }
         renderSalary();
         renderRequestsBanner();
-        if (Object.keys(allAttendance).length > 0) renderAttendance();
+        // ★ Рендерим вкладку «Посещаемость», только если она активна (иначе лишние DOM-обновления).
+        const attendanceTabEl = document.getElementById('tabAttendance');
+        const attendanceActive = attendanceTabEl && attendanceTabEl.classList.contains('active');
+        if (attendanceActive && Object.keys(allAttendance).length > 0) renderAttendance();
         if (scheduleTableReady) renderSchedule();
     } catch (e) {
         console.error(e);
@@ -716,6 +747,10 @@ function renderAll() {
 // что сотрудник действительно принадлежит текущей компании админа.
 async function assertEmployeeInCompany(employeeId) {
     if (!currentCompanyId) throw new Error('Компания не определена');
+    // ★ Сначала пробуем из уже загруженного (и живого) списка сотрудников —
+    // это исключает лишнее чтение Firestore при каждом сохранении.
+    const cached = allEmployees.find(e => e.id === employeeId);
+    if (cached) return cached;
     const snap = await getDoc(doc(db, 'salaryEmployees', employeeId));
     if (!snap.exists()) throw new Error('Сотрудник не найден');
     const data = snap.data();

@@ -89,18 +89,16 @@ if (creatorLogoutBtn) {
 let companyStats = {}; // ★ Глобальная переменная для статистики
 
 async function loadData() {
-    // 1. Загружаем компании
-    const compSnap = await getDocs(collection(db, 'companies'));
+    // 1–3. Независимые коллекции — читаем параллельно.
+    const [compSnap, admSnap, empSnap] = await Promise.all([
+        getDocs(collection(db, 'companies')),
+        getDocs(collection(db, 'adminUsers')),
+        getDocs(collection(db, 'salaryEmployees'))
+    ]);
     allCompanies = [];
     compSnap.forEach(d => allCompanies.push({ id: d.id, ...d.data() }));
-
-    // 2. Загружаем админов
-    const admSnap = await getDocs(collection(db, 'adminUsers'));
     allAdmins = [];
     admSnap.forEach(d => allAdmins.push({ id: d.id, ...d.data() }));
-
-    // 3. Загружаем сотрудников, чтобы понять, кто к какой компании относится
-    const empSnap = await getDocs(collection(db, 'salaryEmployees'));
     const empToCompany = {}; // Карта: ID сотрудника -> ID компании
     empSnap.forEach(d => {
         const cid = d.data().companyId;
@@ -119,8 +117,11 @@ async function loadData() {
         if (companyStats[cid]) companyStats[cid].employees++;
     });
 
-    // 6. Считаем выплаченные ЗП (история)
-    const reqSnap = await getDocs(collection(db, 'salaryRequests'));
+    // 6–7. История выплат и активные авансы читаются параллельно.
+    const [reqSnap, advSnap] = await Promise.all([
+        getDocs(collection(db, 'salaryRequests')),
+        getDocs(collection(db, 'salaryAdvances'))
+    ]);
     reqSnap.forEach(d => {
         const data = d.data();
         if (data.status === 'paid') {
@@ -132,9 +133,6 @@ async function loadData() {
             }
         }
     });
-
-    // 7. Считаем активные авансы (текущие долги)
-    const advSnap = await getDocs(collection(db, 'salaryAdvances'));
     advSnap.forEach(d => {
         const data = d.data();
         if (data.status === 'active') {

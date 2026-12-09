@@ -271,10 +271,10 @@ onAuthStateChanged(auth, async (user) => {
             // ?company=global или ?company=<ID сотрудника> игнорируем и
             // откатываемся к компании из профиля — иначе сотрудники попадут
             // в несуществующую «глобальную» компанию.
+            // ★ Намеренно выставляем requestedCompany «тенево» — компания
+            // загружается одним getDoc ниже, что экономит одно чтение.
             if (requestedCompany && role === 'creator') {
-                currentCompanyId = (await companyExists(requestedCompany))
-                    ? requestedCompany
-                    : profileCompanyId;
+                currentCompanyId = requestedCompany;
             } else if (requestedCompany && requestedCompany === profileCompanyId) {
                 currentCompanyId = requestedCompany;
             } else {
@@ -313,6 +313,20 @@ onAuthStateChanged(auth, async (user) => {
                     }
                 } catch (e) {
                     console.warn('Legacy-компания default недоступна:', e);
+                }
+            }
+
+            // ★ Если создатель запросил несуществующую компанию — откатываемся на компанию из профиля.
+            if (isCreatorUser && requestedCompany && !companyDocExists) {
+                currentCompanyId = profileCompanyId;
+                currentCompany = normalizeCompany({ id: currentCompanyId });
+                if (currentCompanyId) {
+                    try {
+                        const compSnapFallback = await getDoc(doc(db, 'companies', currentCompanyId));
+                        if (compSnapFallback.exists()) {
+                            currentCompany = normalizeCompany({ id: compSnapFallback.id, ...compSnapFallback.data() });
+                        }
+                    } catch (e) { console.warn('Не удалось загрузить компанию (fallback):', e); }
                 }
             }
 

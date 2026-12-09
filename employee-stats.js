@@ -31,6 +31,7 @@ let employeeCompanyId = null;
 let employeeRoomId = null;
 let employeeBlockedByCompany = false; // ★ Deep-link с чужой компанией → блокировка
 let allAttendance = {};
+const weekDataCache = new Map();
 let settings = {
     rDay: 3000,
     rExtra: 3500,
@@ -330,7 +331,7 @@ async function loadAttendance() {
     }
 }
 
-async function loadWeekData(weekKey) {
+async function loadWeekDataUncached(weekKey) {
     try {
         const docRef = doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`);
         const docSnap = await getDoc(docRef);
@@ -366,6 +367,18 @@ async function loadWeekData(weekKey) {
         console.error('Ошибка загрузки:', error);
         return null;
     }
+}
+
+// ★ Кэш недель на время жизни страницы — повторные переходы не читают Firestore.
+function loadWeekData(weekKey) {
+    if (!weekDataCache.has(weekKey)) {
+        const p = loadWeekDataUncached(weekKey).catch((err) => {
+            weekDataCache.delete(weekKey);
+            throw err;
+        });
+        weekDataCache.set(weekKey, p);
+    }
+    return weekDataCache.get(weekKey);
 }
 
 // ============================================
@@ -624,8 +637,28 @@ async function update() {
     const total = stats.total;
     
     // ===== 3. СОХРАНЯЕМ РАСЧИТАННУЮ СУММУ В БД =====
-    // Это гарантирует, что admin-dashboard будет показывать ТУ ЖЕ сумму
-    await saveCalculatedPay(weekKey, total, days, totalHours, ot);
+    // Это гарантирует, что admin-dashboard будет показывать ТУ ЖЕ сумму.
+    // ★ Пишем только если сумма/дни/часы реально изменились — повторный
+    // просмотр той же недели больше не тратит запись в Firestore.
+    const calcPay = Math.round(total * 100) / 100;
+    const calcHours = Math.round(totalHours * 100) / 100;
+    const calcOt = Math.round(ot * 100) / 100;
+    const alreadyStored = currentData.calculatedPay !== undefined
+        && currentData.calculatedPay !== null
+        && Math.abs(Number(currentData.calculatedPay) - calcPay) < 0.01
+        && Math.abs(Number(currentData.calculatedDays ?? NaN) - Number(days)) < 0.01
+        && Math.abs(Number(currentData.calculatedHours ?? NaN) - calcHours) < 0.01
+        && Math.abs(Number(currentData.calculatedOt ?? NaN) - calcOt) < 0.01;
+
+    if (!alreadyStored) {
+        const saved = await saveCalculatedPay(weekKey, total, days, totalHours, ot);
+        if (saved) {
+            currentData.calculatedPay = calcPay;
+            currentData.calculatedDays = days;
+            currentData.calculatedHours = calcHours;
+            currentData.calculatedOt = calcOt;
+        }
+    }
     
     // Обновляем дни
     document.querySelectorAll('#days .day').forEach((b, i) => {
@@ -734,10 +767,10 @@ async function init() {
     console.log('🚀 Запуск employee-view (только просмотр)...');
     console.log('📌 EMPLOYEE_ID:', EMPLOYEE_ID);
     
-    await loadSettings();
     await loadEmployeeInfo();
     if (employeeBlockedByCompany) return; // ★ Данные чужой компании не грузим
-    await loadAttendance();
+    // ★ Независимые чтения — параллельно.
+    await Promise.all([loadSettings(), loadAttendance()]);
     buildUI();
     
     updateStatsLink();
@@ -754,6 +787,7 @@ async function init() {
         console.log('⚠️ Данных в salaryWeeks нет, создаём из отметок');
         weekData = buildDataFromAttendance(dates);
         weekData.fromAttendance = true;
+        weekDataCache.set(weekKey, Promise.resolve(weekData));
         
         // Сразу создаём документ в salaryWeeks, чтобы потом сохранить calculatedPay
         try {
@@ -797,9 +831,8 @@ async function init() {
     
     currentData = weekData;
     updateWeekLabel(dates);
-    await update(); // <-- теперь сохраняет calculatedPay в БД (с учётом fixedSalary)
-    
-    await renderEmployeeFinance();
+    // ★ Расчёт недели и история авансов независимы — грузим параллельно.
+    await Promise.all([update(), renderEmployeeFinance()]);
     
     // Обработчики навигации
     document.getElementById('weekPrev').addEventListener('click', async () => {
@@ -812,6 +845,7 @@ async function init() {
         if (!weekData) {
             weekData = buildDataFromAttendance(dates);
             weekData.fromAttendance = true;
+            weekDataCache.set(weekKey, Promise.resolve(weekData));
             try {
                 const docRef = doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`);
                 await setDoc(docRef, {
@@ -843,6 +877,7 @@ async function init() {
         if (!weekData) {
             weekData = buildDataFromAttendance(dates);
             weekData.fromAttendance = true;
+            weekDataCache.set(weekKey, Promise.resolve(weekData));
             try {
                 const docRef = doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`);
                 await setDoc(docRef, {
@@ -874,6 +909,7 @@ async function init() {
         if (!weekData) {
             weekData = buildDataFromAttendance(dates);
             weekData.fromAttendance = true;
+            weekDataCache.set(weekKey, Promise.resolve(weekData));
             try {
                 const docRef = doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`);
                 await setDoc(docRef, {

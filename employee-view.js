@@ -35,6 +35,8 @@ let currentWeekOffset = 0;
 let currentMonthOffset = 0;
 let monthlyRenderSeq = 0;
 let lastMonthlyCopy = '';
+const weekDataCache = new Map();
+let advancesPromise = null;
 let currentData = null;
 let employeeName = 'Сотрудник';
 let employeeCompanyId = null; // ★ Компания сотрудника — сужает все запросы
@@ -245,7 +247,7 @@ async function loadWeekFromDB(weekKey) {
 // ============================================
 // ★ ГЛАВНАЯ: смешивание по дням
 // ============================================
-async function getWeekData(weekKey, weekDates) {
+async function getWeekDataUncached(weekKey, weekDates) {
     const dbWeek = await loadWeekFromDB(weekKey);
 
     const adminEditedDays = dbWeek?.adminEditedDays || null;
@@ -303,7 +305,21 @@ async function getWeekData(weekKey, weekDates) {
     if (daySource.includes('admin')) source = 'admin';
     else if (daySource.includes('attendance')) source = 'attendance';
 
-    return { workDays, hours, workStart, workEnd, daySource, source, anyData };
+    const result = { workDays, hours, workStart, workEnd, daySource, source, anyData };
+    return result;
+}
+
+// ★ Кэш на время жизни страницы: переход между месяцами/неделями
+// не перечитывает уже загруженные недели из Firestore.
+function getWeekData(weekKey, weekDates) {
+    if (!weekDataCache.has(weekKey)) {
+        const p = getWeekDataUncached(weekKey, weekDates).catch((err) => {
+            weekDataCache.delete(weekKey);
+            throw err;
+        });
+        weekDataCache.set(weekKey, p);
+    }
+    return weekDataCache.get(weekKey);
 }
 
 // ============================================
@@ -576,13 +592,16 @@ function update() {
 // ФИНАНСЫ
 // ============================================
 async function getEmployeeAdvances() {
-    try {
-        const q = query(collection(db, 'salaryAdvances'), where('employeeId', '==', EMPLOYEE_ID));
-        const snap = await getDocs(q);
-        const arr = [];
-        snap.forEach(d => arr.push({ id: d.id, ...d.data() }));
-        return arr.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    } catch (e) { return []; }
+    if (!advancesPromise) {
+        advancesPromise = (async () => {
+            const q = query(collection(db, 'salaryAdvances'), where('employeeId', '==', EMPLOYEE_ID));
+            const snap = await getDocs(q);
+            const arr = [];
+            snap.forEach(d => arr.push({ id: d.id, ...d.data() }));
+            return arr.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        })().catch(() => []);
+    }
+    return advancesPromise;
 }
 
 async function renderEmployeeFinance() {
@@ -692,14 +711,16 @@ async function renderEmployeeMonthly(offset = currentMonthOffset) {
     const weekStats = [];
     const weekRows = [];
     const weekCache = new Map();
-    for (const w of weeks) {
-        const weekData = await getWeekData(w.weekKey, w.dates);
+    // ★ Все недели месяца читаем параллельно (getWeekData кэширует по weekKey).
+    const weekDataList = await Promise.all(weeks.map(w => getWeekData(w.weekKey, w.dates)));
+    weeks.forEach((w, i) => {
+        const weekData = weekDataList[i];
         weekCache.set(w.weekKey, weekData);
         const s = calculateWeekPay(weekData, calcSettings);
         s.mondayDay = w.dates[0].getUTCDate();
         weekStats.push(s);
         weekRows.push({ weekKey: w.weekKey, dates: w.dates, stats: s });
-    }
+    });
 
     // ★ Посещаемость по всем дням месяца (включая дни до первого пн)
     const monthDays = await buildMonthAttendance(monthInfo, weekCache);
@@ -941,10 +962,13 @@ async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
     await loadEmployeeInfo();
     if (employeeBlockedByCompany) return; // ★ Данные чужой компании не грузим
-    await loadCompanyFinance();
-    await loadSettings();
-    await loadAttendance();
-    await loadCompanyPayrollForEmployee();
+    // ★ Независимые чтения — параллельно, а не по очереди.
+    await Promise.all([
+        loadCompanyFinance(),
+        loadSettings(),
+        loadAttendance(),
+        loadCompanyPayrollForEmployee()
+    ]);
     buildUI();
     updateStatsLink();
 

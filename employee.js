@@ -25,6 +25,7 @@ if (!EMPLOYEE_ID) {
 
 let currentWeekOffset = 0;
 let currentData = null;
+const weekDataCache = new Map();
 let isSaving = false;
 let employeeName = 'Сотрудник';
 let employeeCompanyId = null;
@@ -572,7 +573,7 @@ function isFutureWeek(weekKey) {
 // РАБОТА С БАЗОЙ ДАННЫХ (ТОЛЬКО ИСХОДНЫЕ ДАННЫЕ)
 // ============================================
 
-async function loadWeekData(weekKey) {
+async function loadWeekDataUncached(weekKey) {
     try {
         const docRef = doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`);
         const docSnap = await getDoc(docRef);
@@ -606,6 +607,17 @@ async function loadWeekData(weekKey) {
     }
 }
 
+function loadWeekData(weekKey) {
+    if (!weekDataCache.has(weekKey)) {
+        const p = loadWeekDataUncached(weekKey).catch((err) => {
+            weekDataCache.delete(weekKey);
+            throw err;
+        });
+        weekDataCache.set(weekKey, p);
+    }
+    return weekDataCache.get(weekKey);
+}
+
 async function saveWeekData(weekKey, workDays, hours, workStart, workEnd) {
     if (isSaving) return;
     isSaving = true;
@@ -626,6 +638,8 @@ async function saveWeekData(weekKey, workDays, hours, workStart, workEnd) {
             data.roomId = employeeRoomId;
         }
         await setDoc(docRef, data, { merge: true });
+        // ★ Кэш недели неделинуем — после сохранения считываем из кэша.
+        weekDataCache.delete(weekKey);
         showSaveIndicator('✅ Сохранено');
     } catch (error) {
         console.error('Ошибка сохранения:', error);
@@ -976,15 +990,16 @@ function updateWeekLabel(dates) {
 async function init() {
     console.log('🚀 Запуск init()...');
     
-    await loadSettings();
     await loadEmployeeInfo();
-    buildUI();
-    
-    updateStatsLink();
-    
     const dates = getWeekDates(0);
     const weekKey = getWeekKey(dates[0]);
-    currentData = await loadWeekData(weekKey);
+    // ★ Настройки и неделя — независимые чтения, параллельно.
+    const [, loadedWeek] = await Promise.all([loadSettings(), loadWeekData(weekKey)]);
+    const weekData = loadedWeek;
+    currentData = weekData;
+    buildUI();
+    updateStatsLink();
+
     if (!currentData) {
         currentData = {
             workDays: [true, true, true, true, true, false, false],
