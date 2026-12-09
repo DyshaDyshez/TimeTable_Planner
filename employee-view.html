@@ -426,7 +426,7 @@
         <header>
             <div>
                 <div class="eyebrow" id="eyebrow">Табель · неделя</div>
-                <h1>Расчёт <em>зарплаты</em> за неделю</h1>
+                <h1 id="pageTitle">Расчёт <em>зарплаты</em> за неделю</h1>
                 <p class="sub">
                     📋 Ваши данные за неделю.
                     <span style="color:var(--amber);">Все изменения вносятся администратором.</span>
@@ -441,7 +441,7 @@
         </header>
 
         <main class="grid">
-            <section class="panel" aria-label="Исходные данные">
+            <section class="panel" id="weekPanel" aria-label="Исходные данные">
                 <h2>Исходные данные</h2>
 
                 <div class="calendar-nav">
@@ -498,7 +498,7 @@
             </section>
 
             <div class="doc">
-                <section class="receipt" aria-label="Расчётная ведомость" aria-live="polite">
+                <section class="receipt" id="weekReceipt" aria-label="Расчётная ведомость" aria-live="polite">
                     <div class="holes l" aria-hidden="true"></div>
                     <div class="holes r" aria-hidden="true"></div>
 
@@ -636,6 +636,6 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261209c"></script>
+    <script type="module" src="employee-view.js?v=20261209d"></script>
 </body>
 </html> 

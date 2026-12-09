@@ -11,7 +11,7 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
-import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings, getMonthKeyFromDate, getMonthRange, getWeekKeyUTC, getWeeksForMonth, getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay } from './modules/payroll.js?v=20261209b';
+import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings, getMonthRange, getWeekKeyUTC, getWeeksForMonth, getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay } from './modules/payroll.js?v=20261209b';
 
 const { db, doc, getDoc, collection, query, where, getDocs } = window;
 
@@ -32,6 +32,8 @@ if (!EMPLOYEE_ID) {
 // СОСТОЯНИЕ
 // ============================================
 let currentWeekOffset = 0;
+let currentMonthOffset = 0;
+let lastMonthlyCopy = '';
 let currentData = null;
 let employeeName = 'Сотрудник';
 let employeeCompanyId = null; // ★ Компания сотрудника — сужает все запросы
@@ -118,22 +120,55 @@ async function loadEmployeeInfo() {
     } catch (e) { console.warn(e); }
 }
 
+async function loadCompanyFinance() {
+    try {
+        const cid = employeeCompanyId;
+        if (!cid) return;
+        const snap = await getDoc(doc(db, 'companies', cid));
+        if (!snap.exists()) return;
+        const data = snap.data() || {};
+        const s = data.settings || {};
+        const fin = s.finance || data.finance || {};
+        const ccy = (s.structure && s.structure.currency) || data.currency || '';
+        if (ccy) cur = ccy;
+
+        // ★ Компания — база настроек, персональные значения применяются ниже
+        // и имеют приоритет. Так расчёт сотрудника совпадает с админ-панелью.
+        settings = {
+            ...settings,
+            rDay: fin.rDay !== undefined ? fin.rDay : settings.rDay,
+            rExtra: fin.rExtra !== undefined ? fin.rExtra : settings.rExtra,
+            rOt1: fin.rOt1 !== undefined ? fin.rOt1 : settings.rOt1,
+            rOt2: fin.rOt2 !== undefined ? fin.rOt2 : settings.rOt2,
+            otLimit: fin.otLimit !== undefined ? fin.otLimit : settings.otLimit,
+            hpd: fin.hpd !== undefined ? fin.hpd : settings.hpd,
+            sundayBonusEnabled: fin.sundayBonusEnabled !== undefined ? fin.sundayBonusEnabled === true : settings.sundayBonusEnabled,
+            sundayBonusAmount: fin.sundayBonusAmount !== undefined ? fin.sundayBonusAmount : settings.sundayBonusAmount,
+            deductRate: fin.deductRate !== undefined ? Number(fin.deductRate) : settings.deductRate,
+            deductionDisabled: fin.deductionDisabled !== undefined ? fin.deductionDisabled === true : settings.deductionDisabled
+        };
+    } catch (e) { console.warn('Настройки компании недоступны:', e); }
+}
+
 async function loadSettings() {
     try {
         const d = await getDoc(doc(db, 'salarySettings', EMPLOYEE_ID));
         if (d.exists()) {
             const data = d.data();
             settings = {
-                rDay: data.rDay || 3000,
-                rExtra: data.rExtra || 3500,
-                rOt1: data.rOt1 || 400,
-                rOt2: data.rOt2 || 800,
-                otLimit: data.otLimit || 5,
-                hpd: data.hpd || 8,
+                ...settings,
+                rDay: data.rDay || settings.rDay,
+                rExtra: data.rExtra || settings.rExtra,
+                rOt1: data.rOt1 || settings.rOt1,
+                rOt2: data.rOt2 || settings.rOt2,
+                otLimit: data.otLimit || settings.otLimit,
+                hpd: data.hpd || settings.hpd,
                 // ★ НОВЫЕ ПОЛЯ
-                currency: data.currency || '₽',
-                sundayBonusEnabled: data.sundayBonusEnabled === true,
-                sundayBonusAmount: data.sundayBonusAmount || 1000
+                currency: data.currency || cur || '₽',
+                sundayBonusEnabled: data.sundayBonusEnabled !== undefined ? data.sundayBonusEnabled === true : settings.sundayBonusEnabled,
+                sundayBonusAmount: data.sundayBonusAmount || settings.sundayBonusAmount,
+                deductRate: data.deductRate !== undefined ? Number(data.deductRate) : settings.deductRate,
+                deductionDisabled: data.deductionDisabled !== undefined ? data.deductionDisabled === true : settings.deductionDisabled
             };
             cur = settings.currency || '₽';
             settings.payroll = data.payroll || null;
@@ -161,7 +196,8 @@ function getEmployeePayroll() {
 
 async function loadCompanyPayrollForEmployee() {
     try {
-        const cid = employeeCompanyId || currentCompanyId;
+        const cid = employeeCompanyId;
+        if (!cid) return;
         const snap = await getDoc(doc(db, 'companyPayroll', cid));
         companyPayroll = normalizePayrollSettings(snap.exists() ? snap.data() : {});
     } catch (e) {
@@ -170,7 +206,7 @@ async function loadCompanyPayrollForEmployee() {
 }
 
 function isMonthlyPayroll() {
-    return normalizePayrollSettings(companyPayroll).mode === 'monthly';
+    return getEmployeePayroll().mode === 'monthly';
 }
 
 async function loadAttendance() {
@@ -606,25 +642,41 @@ async function refreshWeek() {
 // ============================================
 // ★ МЕСЯЧНЫЙ РЕЖИМ (просмотр сотрудником)
 // ============================================
-async function renderEmployeeMonthly() {
+async function renderEmployeeMonthly(offset = currentMonthOffset) {
     const container = document.getElementById('employeeMonthlyPay');
     if (!container) return;
+    container.style.display = '';
 
     const payroll = getEmployeePayroll();
-    const monthInfo = getMonthRange(0);
-    const weeks = getWeeksForMonth(0);
-    const monthKey = getMonthKeyFromDate(monthInfo.start);
+    const monthInfo = getMonthRange(offset);
+    const weeks = getWeeksForMonth(offset);
+    const monthKey = monthInfo.monthKey;
+    const monthLabel = monthInfo.start.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+    const calcSettings = { ...settings, ...(payroll || {}) };
 
     const weekStats = [];
+    const weekRows = [];
     for (const w of weeks) {
         const weekData = await getWeekData(w.weekKey, w.dates);
-        const calcSettings = { ...settings, ...(payroll || {}) };
         const s = calculateWeekPay(weekData, calcSettings);
         s.mondayDay = w.dates[0].getUTCDate();
         weekStats.push(s);
+        weekRows.push({ weekKey: w.weekKey, dates: w.dates, stats: s });
     }
 
-    const pay = computePeriodPay({ weekStats, settings: { ...settings, ...(payroll || {}) }, payroll, activeDebt: 0 });
+    // ★ Активные долги — как в админ-панели: гасятся из остатка.
+    let activeDebt = 0;
+    if (payroll.includeDebts) {
+        const advances = await getEmployeeAdvances();
+        activeDebt = advances
+            .filter(a => a.status === 'active')
+            .reduce((sum, a) => {
+                const left = a.remainingAmount !== undefined ? a.remainingAmount : a.amount;
+                return sum + (Number(left) || 0);
+            }, 0);
+    }
+
+    const pay = computePeriodPay({ weekStats, settings: calcSettings, payroll, activeDebt });
     const advPlannedDate = getPayoutDate(monthKey, payroll.advance.day, payroll.advance.monthOffset);
     const remPlannedDate = getPayoutDate(monthKey, payroll.remainder.day, payroll.remainder.monthOffset);
 
@@ -649,8 +701,9 @@ async function renderEmployeeMonthly() {
     const storedRemainderAmount = Number(periodRec?.remainder?.amount) || 0;
     const advancePaid = Number(periodRec?.advance?.paidAmount) || 0;
     const remainderPaid = Number(periodRec?.remainder?.paidAmount) || 0;
-    if (remainderPaid > 0 || (Number(pay.accrued) || 0) <= 0) {
+    if (periodRec && (remainderPaid > 0 || (Number(pay.accrued) || 0) <= 0)) {
         pay.accrued = Number(periodRec.accrued) || pay.accrued;
+        pay.netAccrued = Number(periodRec.netAccrued) || pay.netAccrued;
         pay.days = Number(periodRec.days) || pay.days;
         pay.hours = Number(periodRec.hours) || pay.hours;
         pay.ot = Number(periodRec.ot) || pay.ot;
@@ -658,8 +711,9 @@ async function renderEmployeeMonthly() {
     const advanceAmount = advancePaid > 0
         ? storedAdvanceAmount
         : (pay.advanceAmount > 0 ? pay.advanceAmount : storedAdvanceAmount);
+    const debtDeduction = Number(pay.debtDeduction) || 0;
     const computedRemainder = storedAdvanceAmount > 0
-        ? Math.max(0, (Number(pay.netAccrued) || 0) - storedAdvanceAmount)
+        ? Math.max(0, (Number(pay.netAccrued) || 0) - storedAdvanceAmount - debtDeduction)
         : pay.remainderAmount;
     const remainderAmount = remainderPaid > 0
         ? storedRemainderAmount
@@ -667,48 +721,186 @@ async function renderEmployeeMonthly() {
 
     const advanceStatus = getPayoutStatus(advanceAmount, periodRec?.advance, advPlannedDate);
     const remainderStatus = getPayoutStatus(remainderAmount, periodRec?.remainder, remPlannedDate);
+    const isCurrentMonth = offset === 0;
+    const money = (n) => `${Math.round(Number(n) || 0).toLocaleString('ru-RU')} ${cur}`;
+
+    const payoutCard = (title, amount, planned, status, record, tone) => {
+        const paid = Number(record?.paidAmount) || 0;
+        const paidLine = paid > 0 && paid < amount - 1e-9
+            ? `<div class="pc-paid">выплачено ${money(paid)}</div>`
+            : '';
+        const dateLine = planned && !Number.isNaN(planned.getTime())
+            ? `дата выплаты: ${formatDateFull(planned)}`
+            : 'дата не задана';
+        return `
+            <div class="payout-card ${tone}">
+                <div class="pc-top"><span>${title}</span><span>${PAYOUT_STATUS_LABELS[status] || '—'}</span></div>
+                <div class="pc-amount">${money(amount)}</div>
+                <div class="pc-date">${dateLine}</div>
+                ${paidLine}
+            </div>`;
+    };
+
+    const weekRowsHtml = weekRows.map(w => {
+        const st = w.stats;
+        const empty = !(Number(st.days) > 0);
+        const otLine = Number(st.ot) > 0 ? ` · перераб. ${formatHours(st.ot)} ч` : '';
+        return `
+            <div class="wb-row${empty ? ' empty' : ''}">
+                <span class="wb-range">${formatDateDisplay(w.dates[0])} – ${formatDateDisplay(w.dates[6])}</span>
+                <span class="wb-meta">${st.days} дн · ${formatHours(st.totalHours)} ч${otLine}</span>
+                <b>${money(st.total)}</b>
+            </div>`;
+    }).join('');
+    const hasWeekData = weekStats.some(s => Number(s.days) > 0 || Number(s.total) > 0);
 
     container.innerHTML = `
-        <div style="margin-bottom:14px;padding:16px;border:1px solid var(--line);border-radius:12px;background:rgba(255,181,46,.04);">
-            <div style="font-size:.75rem;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:8px;">📅 Расчёт за месяц</div>
-            <div style="font-size:1.6rem;font-weight:800;color:var(--amber);">${Math.round(pay.accrued).toLocaleString()} ${cur}</div>
-            <div style="font-size:.8rem;color:var(--mut);margin-top:4px;">
-                начислено за ${monthKey.replace('-', '.')} · ${Math.round(pay.days)} дн · ${Number(pay.hours).toFixed(1).replace('.', ',')} ч · перераб. ${Number(pay.ot).toFixed(1).replace('.', ',')} ч
+        <div class="calendar-nav monthly-nav">
+            <button id="monthPrev" aria-label="Предыдущий месяц">◀</button>
+            <div class="week-label">
+                <span>${monthLabel}</span>
+                <small>${isCurrentMonth ? 'текущий месяц' : monthKey}</small>
             </div>
-            <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; font-size:.85rem;">
-                <div>Аванс: <b>${Math.round(advanceAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[advanceStatus] || ''})</span></div>
-                <div>Остаток: <b>${Math.round(remainderAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[remainderStatus] || ''})</span></div>
-                <div>К выплате: <b style="color:var(--teal)">${Math.round(remainderAmount).toLocaleString()} ${cur}</b></div>
-            </div>
+            <button id="monthNext" aria-label="Следующий месяц">▶</button>
+            <button id="monthToday" style="font-size:.75rem;padding:4px 12px;border-color:var(--amber);color:var(--amber)">Текущий</button>
         </div>
+
+        <section class="receipt monthly-receipt" aria-live="polite">
+            <div class="holes l" aria-hidden="true"></div>
+            <div class="holes r" aria-hidden="true"></div>
+
+            <div class="r-head">
+                <b>Расчёт за месяц</b>
+                <span>${monthKey.replace('-', '.')}</span>
+            </div>
+
+            <div class="month-hero">
+                <div class="mh-label">Начислено за месяц</div>
+                <div class="mh-value">${money(pay.accrued)}</div>
+                <div class="mh-meta">${Math.round(pay.days)} дн · ${formatHours(pay.hours)} ч · переработка ${formatHours(pay.ot)} ч</div>
+                ${pay.deduction > 0 ? `<div class="mh-sub">удержание ${money(pay.deduction)} · к выплате после удержания ${money(pay.netAccrued)}</div>` : ''}
+            </div>
+
+            ${pay.deduction > 0 ? `
+            <div class="row">
+                <span class="lbl">Удержание</span>
+                <span class="qty"></span>
+                <span class="dots"></span>
+                <span class="val">−${money(pay.deduction)}</span>
+            </div>` : ''}
+            ${debtDeduction > 0 ? `
+            <div class="row">
+                <span class="lbl">Погашение долга</span>
+                <span class="qty"></span>
+                <span class="dots"></span>
+                <span class="val">−${money(debtDeduction)}</span>
+            </div>` : ''}
+
+            <div class="payout-grid">
+                ${payoutCard('Аванс', advanceAmount, advPlannedDate, advanceStatus, periodRec?.advance, 'advance')}
+                ${payoutCard('Остаток', remainderAmount, remPlannedDate, remainderStatus, periodRec?.remainder, 'remainder')}
+            </div>
+
+            <div class="sep"></div>
+
+            <div class="total-row">
+                <div class="t-label">К выплате<br>за месяц</div>
+                <div class="t-val"><span>${Math.round(remainderAmount).toLocaleString('ru-RU')}</span><span class="cur">${cur}</span></div>
+                <div class="stamp">К выплате</div>
+            </div>
+
+            <div class="r-meta">${hasWeekData
+                ? 'расчёт по неделям, чьи понедельники попадают в месяц'
+                : 'детализация по неделям недоступна — суммы зафиксированы при выплате'}</div>
+        </section>
+
+        ${hasWeekData ? `
+        <div class="week-breakdown">
+            <div class="wb-head"><b>Недели месяца</b><span>${weekRows.length}</span></div>
+            ${weekRowsHtml}
+        </div>` : ''}
     `;
+
+    lastMonthlyCopy = `Зарплата за ${monthLabel.replace(' г.', '')}: начислено ${money(pay.accrued)}, аванс ${money(advanceAmount)}, остаток ${money(remainderAmount)}`;
+
+    const eyebrow = document.getElementById('eyebrow');
+    if (eyebrow) eyebrow.textContent = `Табель · ${monthLabel}`;
+
+    container.querySelector('#monthPrev')?.addEventListener('click', () => {
+        currentMonthOffset = offset - 1;
+        renderEmployeeMonthly(currentMonthOffset);
+    });
+    container.querySelector('#monthNext')?.addEventListener('click', () => {
+        currentMonthOffset = offset + 1;
+        renderEmployeeMonthly(currentMonthOffset);
+    });
+    container.querySelector('#monthToday')?.addEventListener('click', () => {
+        currentMonthOffset = 0;
+        renderEmployeeMonthly(0);
+    });
+}
+
+function applyMonthlyLayout(monthly) {
+    document.body.classList.toggle('monthly-mode', monthly);
+    const title = document.getElementById('pageTitle');
+    if (title) {
+        title.innerHTML = monthly
+            ? 'Расчёт <em>зарплаты</em> за месяц'
+            : 'Расчёт <em>зарплаты</em> за неделю';
+    }
+    const eyebrow = document.getElementById('eyebrow');
+    if (eyebrow) eyebrow.textContent = monthly ? 'Табель · месяц' : 'Табель · неделя';
+    const sub = document.querySelector('.sub');
+    if (sub) {
+        sub.innerHTML = monthly
+            ? `📅 Расчёт за календарный месяц. <span style="color:var(--amber);">Все изменения вносятся администратором.</span> <span class="view-only-badge">🔒 Только просмотр</span>`
+            : `📋 Ваши данные за неделю. <span style="color:var(--amber);">Все изменения вносятся администратором.</span> <span class="view-only-badge">🔒 Только просмотр</span>`;
+    }
 }
 
 async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
     await loadEmployeeInfo();
     if (employeeBlockedByCompany) return; // ★ Данные чужой компании не грузим
+    await loadCompanyFinance();
     await loadSettings();
     await loadAttendance();
     await loadCompanyPayrollForEmployee();
     buildUI();
     updateStatsLink();
 
-    if (isMonthlyPayroll()) {
-        await renderEmployeeMonthly();
+    const monthly = isMonthlyPayroll();
+    applyMonthlyLayout(monthly);
+
+    if (monthly) {
+        await renderEmployeeMonthly(0);
     } else {
         await refreshWeek();
     }
     await renderEmployeeFinance();
 
-    document.getElementById('weekPrev').addEventListener('click', async () => { if (!isMonthlyPayroll()) { currentWeekOffset--; await refreshWeek(); } });
-    document.getElementById('weekNext').addEventListener('click', async () => { if (!isMonthlyPayroll()) { currentWeekOffset++; await refreshWeek(); } });
-    document.getElementById('weekToday').addEventListener('click', async () => { currentWeekOffset = 0; await refreshWeek(); });
+    document.getElementById('weekPrev').addEventListener('click', async () => {
+        if (isMonthlyPayroll()) { currentMonthOffset--; await renderEmployeeMonthly(currentMonthOffset); return; }
+        currentWeekOffset--; await refreshWeek();
+    });
+    document.getElementById('weekNext').addEventListener('click', async () => {
+        if (isMonthlyPayroll()) { currentMonthOffset++; await renderEmployeeMonthly(currentMonthOffset); return; }
+        currentWeekOffset++; await refreshWeek();
+    });
+    document.getElementById('weekToday').addEventListener('click', async () => {
+        if (isMonthlyPayroll()) { currentMonthOffset = 0; await renderEmployeeMonthly(0); return; }
+        currentWeekOffset = 0; await refreshWeek();
+    });
 
     document.getElementById('copyBtn').addEventListener('click', async () => {
-        const total = document.getElementById('totalOut').textContent;
-        const dates = getWeekDatesUTC(currentWeekOffset);
-        const text = `Зарплата за неделю ${formatDateDisplay(dates[0])}–${formatDateDisplay(dates[6])}: ${total} ${cur}`;
+        let text;
+        if (isMonthlyPayroll()) {
+            text = lastMonthlyCopy || 'Зарплата за месяц';
+        } else {
+            const total = document.getElementById('totalOut').textContent;
+            const dates = getWeekDatesUTC(currentWeekOffset);
+            text = `Зарплата за неделю ${formatDateDisplay(dates[0])}–${formatDateDisplay(dates[6])}: ${total} ${cur}`;
+        }
         try { await navigator.clipboard.writeText(text); } catch (e) {}
     });
     console.log('✅ employee-view готов');
@@ -744,6 +936,83 @@ style.textContent = `
     .day-time-item.sunday-bonus-day .day-label {
         color: var(--amber) !important;
         font-weight: bold;
+    }
+
+    /* ★ МЕСЯЧНЫЙ РЕЖИМ */
+    body.monthly-mode #weekPanel,
+    body.monthly-mode #weekReceipt { display: none !important; }
+    body.monthly-mode .grid { grid-template-columns: 1fr; }
+    body.monthly-mode .doc { animation: none; }
+
+    .monthly-nav { margin-bottom: 18px; }
+    .monthly-receipt { margin-bottom: 16px; }
+
+    .month-hero { text-align: center; padding: 18px 6px 12px; }
+    .month-hero .mh-label {
+        font-size: .7rem; letter-spacing: .08em; text-transform: uppercase;
+        color: var(--mut); font-weight: 700;
+    }
+    .month-hero .mh-value {
+        font-family: var(--display); font-size: clamp(2rem, 6vw, 2.8rem);
+        color: var(--amber); line-height: 1.1; margin: 6px 0 4px;
+    }
+    .month-hero .mh-meta {
+        font-size: .76rem; color: var(--mut); font-family: var(--mono);
+    }
+    .month-hero .mh-sub {
+        margin-top: 6px; font-size: .76rem; color: var(--amber2);
+        font-family: var(--mono);
+    }
+
+    .payout-grid {
+        display: grid; grid-template-columns: 1fr 1fr;
+        gap: 10px; margin: 16px 0 4px;
+    }
+    .payout-card {
+        border: 1px solid var(--line); border-radius: 10px;
+        padding: 12px 14px; background: rgba(255,255,255,.02);
+    }
+    .payout-card.advance { border-color: rgba(255,181,46,.35); background: rgba(255,181,46,.05); }
+    .payout-card.remainder { border-color: rgba(62,207,168,.35); background: rgba(62,207,168,.05); }
+    .pc-top {
+        display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+        font-size: .68rem; text-transform: uppercase; letter-spacing: .05em;
+        color: var(--mut); font-weight: 700;
+    }
+    .pc-top span:last-child { text-transform: none; letter-spacing: 0; font-weight: 600; }
+    .pc-amount {
+        font-family: var(--display); font-size: 1.55rem;
+        color: var(--txt); margin: 6px 0 2px;
+    }
+    .pc-date { font-size: .7rem; color: var(--mut); font-family: var(--mono); }
+    .pc-paid { font-size: .7rem; color: var(--teal); margin-top: 4px; font-family: var(--mono); }
+
+    .week-breakdown {
+        border: 1px solid var(--line); border-radius: 12px;
+        padding: 12px 14px; background: rgba(255,255,255,.02); margin-bottom: 12px;
+    }
+    .wb-head {
+        display: flex; justify-content: space-between;
+        font-size: .68rem; text-transform: uppercase; letter-spacing: .06em;
+        color: var(--mut); font-weight: 700; margin-bottom: 8px;
+    }
+    .wb-row {
+        display: grid; grid-template-columns: 1fr auto auto;
+        gap: 10px; align-items: center;
+        padding: 8px 0; border-top: 1px dashed var(--line);
+        font-size: .82rem;
+    }
+    .wb-row:first-of-type { border-top: 0; }
+    .wb-row.empty { opacity: .45; }
+    .wb-range { font-family: var(--mono); color: var(--txt); }
+    .wb-meta { font-size: .7rem; color: var(--mut); font-family: var(--mono); text-align: right; }
+    .wb-row b { color: var(--amber2); font-family: var(--mono); white-space: nowrap; }
+
+    @media (max-width: 560px) {
+        .payout-grid { grid-template-columns: 1fr; }
+        .wb-row { grid-template-columns: 1fr auto; }
+        .wb-meta { grid-column: 1; grid-row: 2; text-align: left; }
+        .wb-row b { grid-column: 2; grid-row: 1 / span 2; }
     }
 `;
 document.head.appendChild(style);
