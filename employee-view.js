@@ -1066,6 +1066,17 @@ style.textContent = `
     .pc-date { font-size: .7rem; color: var(--mut); font-family: var(--mono); }
     .pc-paid { font-size: .7rem; color: var(--teal); margin-top: 4px; font-family: var(--mono); }
 
+    /* ★ Квитанция — «бумага», поэтому внутри неё нужны тёмные чернила,
+       а не светлые цвета тёмной темы. */
+    .monthly-receipt .month-hero .mh-label,
+    .monthly-receipt .month-hero .mh-meta { color: var(--inkp2); }
+    .monthly-receipt .month-hero .mh-value { color: #8a5a00; }
+    .monthly-receipt .month-hero .mh-sub { color: #8a5a00; }
+    .monthly-receipt .pc-top { color: var(--inkp2); }
+    .monthly-receipt .pc-amount { color: var(--inkp); }
+    .monthly-receipt .pc-date { color: var(--inkp2); }
+    .monthly-receipt .pc-paid { color: var(--n); }
+
     .week-breakdown {
         border: 1px solid var(--line); border-radius: 12px;
         padding: 12px 14px; background: rgba(255,255,255,.02); margin-bottom: 12px;
