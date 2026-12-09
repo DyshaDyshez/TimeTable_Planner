@@ -961,9 +961,16 @@ function getEmployeeMonthPayrollData(emp, monthOffset) {
     const advanceAmount = advancePaid > 0
         ? storedAdvanceAmount
         : (pay.advanceAmount > 0 ? pay.advanceAmount : storedAdvanceAmount);
+
+    // ★ Если аванс уже зафиксирован, остаток считаем от него,
+    // а не от пересчитанного процента (данные могли измениться).
+    const debtDeduction = pay.payroll?.includeDebts ? (Number(pay.debtDeduction) || 0) : 0;
+    const computedRemainder = storedAdvanceAmount > 0
+        ? Math.max(0, (Number(pay.netAccrued) || 0) - storedAdvanceAmount - debtDeduction)
+        : pay.remainderAmount;
     const remainderAmount = remainderPaid > 0
         ? storedRemainderAmount
-        : (pay.remainderAmount > 0 ? pay.remainderAmount : storedRemainderAmount);
+        : (computedRemainder > 0 ? computedRemainder : storedRemainderAmount);
     const advanceStatus = getPayoutStatus(advanceAmount, periodRec?.advance || null, advPlannedDate);
     const remainderStatus = getPayoutStatus(remainderAmount, periodRec?.remainder || null, remPlannedDate);
 
@@ -2026,7 +2033,8 @@ window.savePayout = async function(employeeId, kind) {
     const inputAmount = parseFloat(document.getElementById('payout_amount')?.value);
     const amount = Number.isFinite(inputAmount) ? Math.max(0, inputAmount) : computedAmount;
     const plannedDate = isAdvance ? d.advPlannedDate : d.remPlannedDate;
-    const periodRec = d.periodRec || { companyId: currentCompanyId, employeeId, periodKey: monthKey };
+    // ★ id нужен только для списка — в документ его не пишем.
+    const { id: _periodId, ...periodRec } = d.periodRec || {};
     const paidAmount = parseFloat(document.getElementById('payout_paid')?.value) || 0;
     const dateVal = document.getElementById('payout_date')?.value || '';
     const finalPlanned = dateVal ? new Date(dateVal + 'T00:00:00Z') : plannedDate;
@@ -2036,12 +2044,20 @@ window.savePayout = async function(employeeId, kind) {
     const advanceRecord = {
         ...d.payroll.advance,
         ...(periodRec.advance || {}),
-        amount: isAdvance ? amount : (Number(periodRec.advance?.amount) || d.pay.advanceAmount)
+        amount: isAdvance
+            ? amount
+            : (Number(periodRec.advance?.paidAmount) > 0
+                ? Number(periodRec.advance?.amount)
+                : d.advanceAmount)
     };
     const remainderRecord = {
         ...d.payroll.remainder,
         ...(periodRec.remainder || {}),
-        amount: !isAdvance ? amount : (Number(periodRec.remainder?.amount) || d.pay.remainderAmount)
+        amount: !isAdvance
+            ? amount
+            : (Number(periodRec.remainder?.paidAmount) > 0
+                ? Number(periodRec.remainder?.amount)
+                : d.remainderAmount)
     };
     const target = isAdvance ? advanceRecord : remainderRecord;
     target.amount = amount;

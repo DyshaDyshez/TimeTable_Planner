@@ -658,9 +658,12 @@ async function renderEmployeeMonthly() {
     const advanceAmount = advancePaid > 0
         ? storedAdvanceAmount
         : (pay.advanceAmount > 0 ? pay.advanceAmount : storedAdvanceAmount);
+    const computedRemainder = storedAdvanceAmount > 0
+        ? Math.max(0, (Number(pay.netAccrued) || 0) - storedAdvanceAmount)
+        : pay.remainderAmount;
     const remainderAmount = remainderPaid > 0
         ? storedRemainderAmount
-        : (pay.remainderAmount > 0 ? pay.remainderAmount : storedRemainderAmount);
+        : (computedRemainder > 0 ? computedRemainder : storedRemainderAmount);
 
     const advanceStatus = getPayoutStatus(advanceAmount, periodRec?.advance, advPlannedDate);
     const remainderStatus = getPayoutStatus(remainderAmount, periodRec?.remainder, remPlannedDate);
