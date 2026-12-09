@@ -9,7 +9,7 @@
 //   • Остаток — начисленное минус аванс (минус погасленные долги при включённом
 //     includeDebts) — это и есть «к выплате».
 //
-// Настройки живут в companies/{id}.settings.finance.payroll,
+// Настройки живут в companyPayroll/{companyId},
 // персональные переопределения — в salarySettings/{employeeId}.payroll.
 
 export const DEFAULT_PAYROLL_SETTINGS = {

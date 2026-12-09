@@ -10,7 +10,7 @@ import {
     normalizeCompany, DEFAULT_COMPANY_SETTINGS, limitText,
     COMPANY_STATUS_LABELS, COMPANY_PLAN_LABELS, lightenHex
 } from './modules/company.js?v=20261203b';
-import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings } from './modules/payroll.js?v=20261209a';
+import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings } from './modules/payroll.js?v=20261209b';
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -373,8 +373,6 @@ window.openSettings = async (companyId) => {
         const adv = pl.advance || {};
         const rem = pl.remainder || {};
         document.getElementById('set_pay_rMode').value = pl.mode;
-        document.getElementById('set_pay_periodMode').value = 'month';
-        document.getElementById('set_pay_periodStartDay').value = pl.periodStartDay || 1;
         document.getElementById('set_pay_advanceEnabled').checked = adv.enabled !== false;
         document.getElementById('set_pay_advanceBasis').value = adv.basis;
         document.getElementById('set_pay_advancePercent').value = adv.percent ?? 40;
@@ -512,9 +510,7 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
         const payrollDoc = {
             companyId: companyId,
             mode: document.getElementById('set_pay_rMode')?.value || 'weekly',
-            periodStartDay: document.getElementById('set_pay_periodMode')?.value === 'custom'
-                ? (parseInt(document.getElementById('set_pay_periodStartDay')?.value) || 1)
-                : 1,
+            periodStartDay: 1,
             advance: {
                 enabled: document.getElementById('set_pay_advanceEnabled')?.checked !== false,
                 basis: document.getElementById('set_pay_advanceBasis')?.value || 'percent',
@@ -525,7 +521,10 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
             },
             remainder: {
                 day: parseInt(document.getElementById('set_pay_remDay')?.value) || 10,
-                monthOffset: parseInt(document.getElementById('set_pay_remMonthOffset')?.value) || 1
+                monthOffset: (() => {
+                    const n = parseInt(document.getElementById('set_pay_remMonthOffset')?.value);
+                    return Number.isFinite(n) ? n : 1;
+                })()
             },
             includeDebts: document.getElementById('set_pay_includeDebts')?.checked !== false,
             updatedAt: new Date().toISOString(),

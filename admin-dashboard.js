@@ -37,7 +37,7 @@ import {
     getMonthKeyFromDate, getMonthRange, getWeekKeyUTC, getWeeksForMonth,
     getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay,
     periodDocId
-} from './modules/payroll.js';
+} from './modules/payroll.js?v=20261209b';
 
 // ============================================
 // ИНИЦИАЛИЗАЦИЯ
@@ -943,8 +943,27 @@ function getEmployeeMonthPayrollData(emp, monthOffset) {
     const periodRec = allPeriods[periodDocId(emp.id, monthKey)] || null;
     const advPlannedDate = getPayoutDate(monthKey, payroll.advance.day, payroll.advance.monthOffset);
     const remPlannedDate = getPayoutDate(monthKey, payroll.remainder.day, payroll.remainder.monthOffset);
-    const advanceAmount = pay.advanceAmount;
-    const remainderAmount = pay.remainderAmount;
+
+    // ★ Статус выплаченной части берём из сохранённого периода, а
+    // неоплаченную часть пересчитываем по актуальным данным.
+    const storedAdvanceAmount = Number(periodRec?.advance?.amount) || 0;
+    const storedRemainderAmount = Number(periodRec?.remainder?.amount) || 0;
+    const advancePaid = Number(periodRec?.advance?.paidAmount) || 0;
+    const remainderPaid = Number(periodRec?.remainder?.paidAmount) || 0;
+    if (remainderPaid > 0 || (Number(pay.accrued) || 0) <= 0) {
+        pay.accrued = Number(periodRec.accrued) || pay.accrued;
+        pay.netAccrued = Number(periodRec.netAccrued) || pay.netAccrued;
+        pay.days = Number(periodRec.days) || pay.days;
+        pay.hours = Number(periodRec.hours) || pay.hours;
+        pay.ot = Number(periodRec.ot) || pay.ot;
+    }
+
+    const advanceAmount = advancePaid > 0
+        ? storedAdvanceAmount
+        : (pay.advanceAmount > 0 ? pay.advanceAmount : storedAdvanceAmount);
+    const remainderAmount = remainderPaid > 0
+        ? storedRemainderAmount
+        : (pay.remainderAmount > 0 ? pay.remainderAmount : storedRemainderAmount);
     const advanceStatus = getPayoutStatus(advanceAmount, periodRec?.advance || null, advPlannedDate);
     const remainderStatus = getPayoutStatus(remainderAmount, periodRec?.remainder || null, remPlannedDate);
 
@@ -1792,6 +1811,63 @@ window.showEmployeeSettings = function(employeeId) {
         `
         : '';
 
+    // ★ Персональные переопределения выплат (только помесячный режим).
+    const empPayrollOverride = allSettings[employeeId]?.payroll || null;
+    const effPayroll = getEmployeePayroll(employeeId);
+    const effAdv = effPayroll.advance || {};
+    const effRem = effPayroll.remainder || {};
+    const payrollBlock = isMonthlyPayroll()
+        ? `
+        <div style="border-top:1px solid var(--line); margin-top:12px; padding-top:12px;">
+            <div style="font-size:.75rem; color:var(--mut); font-weight:600; margin-bottom:8px; text-transform:uppercase; letter-spacing:.05em;">
+                💵 Выплаты (персонально)
+            </div>
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:.85rem; margin-bottom:8px;">
+                <input type="checkbox" id="set_payrollOverride" ${empPayrollOverride ? 'checked' : ''}
+                       style="width:auto; cursor:pointer; transform:scale(1.3);">
+                <span>Переопределить настройки компании</span>
+            </label>
+            <div style="font-size:.65rem; color:var(--mut); margin-bottom:10px;">
+                Если выключено — используются общие настройки компании.
+            </div>
+            <div class="field" style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+                <input type="checkbox" id="set_emp_advEnabled" ${effAdv.enabled !== false ? 'checked' : ''} style="width:auto; cursor:pointer; transform:scale(1.2);">
+                <label for="set_emp_advEnabled" style="cursor:pointer; margin:0; font-size:.85rem;">Включить аванс</label>
+            </div>
+            <div class="field"><label>База аванса</label>
+                <select id="set_emp_advBasis">
+                    <option value="percent" ${effAdv.basis === 'percent' ? 'selected' : ''}>Процент от начисленного</option>
+                    <option value="fixed" ${effAdv.basis === 'fixed' ? 'selected' : ''}>Фиксированная сумма</option>
+                    <option value="halfMonth" ${effAdv.basis === 'halfMonth' ? 'selected' : ''}>По факту первой половины</option>
+                    <option value="none" ${effAdv.basis === 'none' ? 'selected' : ''}>Без аванса</option>
+                </select>
+            </div>
+            <div class="field"><label>Процент аванса (%)</label><input type="number" id="set_emp_advPercent" value="${effAdv.percent ?? 40}" step="0.5" min="0" max="100"></div>
+            <div class="field"><label>Фиксированный аванс, ${COMPANY_CURRENCY}</label><input type="number" id="set_emp_advFixed" value="${effAdv.fixedAmount ?? 0}" step="10" min="0"></div>
+            <div class="field"><label>Дата аванса (день месяца)</label><input type="number" id="set_emp_advDay" value="${effAdv.day ?? 25}" step="1" min="1" max="28"></div>
+            <div class="field"><label>Смещение аванса</label>
+                <select id="set_emp_advOffset">
+                    <option value="0" ${Number(effAdv.monthOffset ?? 0) === 0 ? 'selected' : ''}>Текущий месяц</option>
+                    <option value="1" ${Number(effAdv.monthOffset) === 1 ? 'selected' : ''}>Следующий месяц</option>
+                    <option value="-1" ${Number(effAdv.monthOffset) === -1 ? 'selected' : ''}>Прошлый месяц</option>
+                </select>
+            </div>
+            <div class="field"><label>Дата остатка (день месяца)</label><input type="number" id="set_emp_remDay" value="${effRem.day ?? 10}" step="1" min="1" max="28"></div>
+            <div class="field"><label>Смещение остатка</label>
+                <select id="set_emp_remOffset">
+                    <option value="0" ${Number(effRem.monthOffset ?? 1) === 0 ? 'selected' : ''}>Текущий месяц</option>
+                    <option value="1" ${Number(effRem.monthOffset ?? 1) === 1 ? 'selected' : ''}>Следующий месяц</option>
+                    <option value="-1" ${Number(effRem.monthOffset) === -1 ? 'selected' : ''}>Прошлый месяц</option>
+                </select>
+            </div>
+            <div class="field" style="display:flex; align-items:center; gap:10px;">
+                <input type="checkbox" id="set_emp_includeDebts" ${effPayroll.includeDebts !== false ? 'checked' : ''} style="width:auto; cursor:pointer; transform:scale(1.2);">
+                <label for="set_emp_includeDebts" style="cursor:pointer; margin:0; font-size:.85rem;">Учитывать долги при выплате</label>
+            </div>
+        </div>
+        `
+        : '';
+
     body.innerHTML = `
         <div class="field"><label>Базовая ставка (день 1–5), ${COMPANY_CURRENCY}</label><input type="number" id="set_rDay" value="${settings.rDay}" step="100" min="0"></div>
         <div class="field"><label>Повышенная ставка (день 6–7), ${COMPANY_CURRENCY}</label><input type="number" id="set_rExtra" value="${settings.rExtra}" step="100" min="0"></div>
@@ -1823,6 +1899,8 @@ window.showEmployeeSettings = function(employeeId) {
             <label>PIN-код сотрудника</label>
             <input type="text" id="set_pin" value="${emp.pin || ''}" maxlength="6" inputmode="numeric">
         </div>
+
+        ${payrollBlock}
 
         ${deductionBlock}
     `;
@@ -1858,6 +1936,32 @@ window.showEmployeeSettings = function(employeeId) {
             };
             if (isDeductionListed && data.deductionDisabled !== undefined) {
                 payload.deductionDisabled = data.deductionDisabled;
+            }
+            if (isMonthlyPayroll()) {
+                const overrideOn = document.getElementById('set_payrollOverride')?.checked === true;
+                if (overrideOn) {
+                    const intOr = (id, fallback) => {
+                        const n = parseInt(document.getElementById(id)?.value);
+                        return Number.isFinite(n) ? n : fallback;
+                    };
+                    payload.payroll = {
+                        advance: {
+                            enabled: document.getElementById('set_emp_advEnabled')?.checked !== false,
+                            basis: document.getElementById('set_emp_advBasis')?.value || 'percent',
+                            percent: parseFloat(document.getElementById('set_emp_advPercent')?.value) || 0,
+                            fixedAmount: parseFloat(document.getElementById('set_emp_advFixed')?.value) || 0,
+                            day: intOr('set_emp_advDay', 25),
+                            monthOffset: intOr('set_emp_advOffset', 0)
+                        },
+                        remainder: {
+                            day: intOr('set_emp_remDay', 10),
+                            monthOffset: intOr('set_emp_remOffset', 1)
+                        },
+                        includeDebts: document.getElementById('set_emp_includeDebts')?.checked !== false
+                    };
+                } else {
+                    payload.payroll = null;
+                }
             }
             await setDoc(doc(db, 'salarySettings', employeeId), payload, { merge: true });
             if (data.pin) await updateDoc(doc(db, 'salaryEmployees', employeeId), { pin: data.pin });
@@ -1917,14 +2021,40 @@ window.savePayout = async function(employeeId, kind) {
     const d = getEmployeeMonthPayrollData(emp, currentSalaryMonth);
     const monthInfo = getMonthRange(currentSalaryMonth);
     const monthKey = monthInfo.monthKey;
-    const amount = kind === 'advance' ? d.advanceAmount : d.remainderAmount;
-    const plannedDate = kind === 'advance' ? d.advPlannedDate : d.remPlannedDate;
+    const isAdvance = kind === 'advance';
+    const computedAmount = isAdvance ? d.advanceAmount : d.remainderAmount;
+    const inputAmount = parseFloat(document.getElementById('payout_amount')?.value);
+    const amount = Number.isFinite(inputAmount) ? Math.max(0, inputAmount) : computedAmount;
+    const plannedDate = isAdvance ? d.advPlannedDate : d.remPlannedDate;
     const periodRec = d.periodRec || { companyId: currentCompanyId, employeeId, periodKey: monthKey };
-    const payout = kind === 'advance' ? (periodRec.advance || {}) : (periodRec.remainder || {});
     const paidAmount = parseFloat(document.getElementById('payout_paid')?.value) || 0;
     const dateVal = document.getElementById('payout_date')?.value || '';
     const finalPlanned = dateVal ? new Date(dateVal + 'T00:00:00Z') : plannedDate;
-    const finalStatus = getPayoutStatus(amount, { paidAmount, ...payout }, finalPlanned);
+
+    // ★ Сохраняем обе части независимо: выплата аванса не должна
+    // затирать статус/сумму остатка и наоборот.
+    const advanceRecord = {
+        ...d.payroll.advance,
+        ...(periodRec.advance || {}),
+        amount: isAdvance ? amount : (Number(periodRec.advance?.amount) || d.pay.advanceAmount)
+    };
+    const remainderRecord = {
+        ...d.payroll.remainder,
+        ...(periodRec.remainder || {}),
+        amount: !isAdvance ? amount : (Number(periodRec.remainder?.amount) || d.pay.remainderAmount)
+    };
+    const target = isAdvance ? advanceRecord : remainderRecord;
+    target.amount = amount;
+    target.plannedDate = finalPlanned ? finalPlanned.toISOString() : null;
+    target.paidAmount = paidAmount;
+    target.paidAt = paidAmount > 0 ? new Date().toISOString() : null;
+    target.status = getPayoutStatus(amount, target, finalPlanned);
+
+    // Пересчитываем статус второй части по её сохранённой сумме.
+    const advancePlanned = advanceRecord.plannedDate ? new Date(advanceRecord.plannedDate) : d.advPlannedDate;
+    const remainderPlanned = remainderRecord.plannedDate ? new Date(remainderRecord.plannedDate) : d.remPlannedDate;
+    advanceRecord.status = getPayoutStatus(advanceRecord.amount, advanceRecord, advancePlanned);
+    remainderRecord.status = getPayoutStatus(remainderRecord.amount, remainderRecord, remainderPlanned);
 
     const next = {
         ...periodRec,
@@ -1938,16 +2068,16 @@ window.savePayout = async function(employeeId, kind) {
         days: d.pay.days,
         hours: d.pay.hours,
         ot: d.pay.ot,
-        advance: { ...d.payroll.advance, ...(payout || {}), amount, plannedDate: finalPlanned ? finalPlanned.toISOString() : null, paidAmount, paidAt: paidAmount > 0 ? new Date().toISOString() : null, status: finalStatus },
-        remainder: { ...d.payroll.remainder, ...(payout || {}), amount, plannedDate: finalPlanned ? finalPlanned.toISOString() : null, paidAmount, paidAt: paidAmount > 0 ? new Date().toISOString() : null, status: finalStatus },
-        debtRepaid: false,
+        advance: advanceRecord,
+        remainder: remainderRecord,
+        debtRepaid: periodRec.debtRepaid === true,
         updatedAt: new Date().toISOString()
     };
 
-    if (kind === 'remainder') {
+    if (!isAdvance) {
         const remPaid = paidAmount >= (Number(amount) || 0) - 1e-9;
-        next.debtRepaid = remPaid;
-        if (remPaid && !periodRec.debtRepaid && d.pay.payroll && d.pay.payroll.includeDebts) {
+        next.debtRepaid = periodRec.debtRepaid === true || remPaid;
+        if (remPaid && periodRec.debtRepaid !== true && d.pay.payroll && d.pay.payroll.includeDebts) {
             // Зафиксировали долг → погасили его из выплаты остатка
             await consumeAdvances(employeeId, d.pay.debtDeduction);
         }
@@ -1955,7 +2085,7 @@ window.savePayout = async function(employeeId, kind) {
 
     await setDoc(doc(db, 'salaryPeriods', periodDocId(employeeId, monthKey)), next, { merge: true });
     if (modal) modal.classList.remove('active');
-    showNotification(finalStatus === 'paid' ? '✅ Выплата отмечена' : '💾 Выплата сохранена');
+    showNotification(target.status === 'paid' ? '✅ Выплата отмечена' : '💾 Выплата сохранена');
     scheduleRender();
 };
 
@@ -1987,10 +2117,9 @@ window.showPayrollSettings = function() {
         </div>
         <div class="field" style="margin-bottom:10px;">
             <label>Период расчёта</label>
-            <select id="pay_periodMode">
-                <option value="month">Календарный месяц (1 — последнее число)</option>
-                <option value="custom">Свой период</option>
-            </select>
+            <div style="padding:10px 12px;border:1px solid var(--line);border-radius:8px;color:var(--mut);font-size:.85rem;">
+                Календарный месяц (1 — последнее число)
+            </div>
         </div>
         <div class="field" style="margin-bottom:10px;">
             <label>Включить аванс</label>
@@ -2043,6 +2172,14 @@ window.showPayrollSettings = function() {
         </div>
     `;
 
+    // ★ Показываем сохранённые значения (иначе сохранение сбрасывало режим в weekly).
+    const modeEl = document.getElementById('pay_rMode');
+    if (modeEl) modeEl.value = p.mode === 'monthly' ? 'monthly' : 'weekly';
+    const advOffsetEl = document.getElementById('pay_advanceMonthOffset');
+    if (advOffsetEl) advOffsetEl.value = String(adv.monthOffset ?? 0);
+    const remOffsetEl = document.getElementById('pay_remMonthOffset');
+    if (remOffsetEl) remOffsetEl.value = String(rem.monthOffset ?? 1);
+
     actions.innerHTML = `
         <button class="btn btn-amber" id="payrollSaveBtn">💾 Сохранить</button>
         <button class="btn btn-ghost" id="payrollCancelBtn">Отмена</button>
@@ -2057,7 +2194,7 @@ window.savePayrollSettings = async function() {
     const payrollDoc = {
         companyId: companyId,
         mode: document.getElementById('pay_rMode')?.value || 'weekly',
-        periodStartDay: document.getElementById('pay_periodMode')?.value === 'custom' ? (parseInt(document.getElementById('pay_periodStartDay')?.value) || 1) : 1,
+        periodStartDay: 1,
         advance: {
             enabled: document.getElementById('pay_advanceEnabled')?.checked !== false,
             basis: document.getElementById('pay_advanceBasis')?.value || 'percent',
@@ -2068,7 +2205,10 @@ window.savePayrollSettings = async function() {
         },
         remainder: {
             day: parseInt(document.getElementById('pay_remDay')?.value) || 10,
-            monthOffset: parseInt(document.getElementById('pay_remMonthOffset')?.value) || 1
+            monthOffset: (() => {
+                const n = parseInt(document.getElementById('pay_remMonthOffset')?.value);
+                return Number.isFinite(n) ? n : 1;
+            })()
         },
         includeDebts: document.getElementById('pay_includeDebts')?.checked !== false,
         updatedAt: new Date().toISOString(),

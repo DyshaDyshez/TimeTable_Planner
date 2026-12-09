@@ -11,7 +11,7 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
-import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings, getMonthKeyFromDate, getMonthRange, getWeekKeyUTC, getWeeksForMonth, getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay } from './modules/payroll.js?v=20261209a';
+import { DEFAULT_PAYROLL_SETTINGS, normalizePayrollSettings, getMonthKeyFromDate, getMonthRange, getWeekKeyUTC, getWeeksForMonth, getPayoutDate, getPayoutStatus, PAYOUT_STATUS_LABELS, computePeriodPay } from './modules/payroll.js?v=20261209b';
 
 const { db, doc, getDoc, collection, query, where, getDocs } = window;
 
@@ -634,6 +634,7 @@ async function renderEmployeeMonthly() {
         if (d.exists()) {
             const data = d.data();
             periodRec = {
+                ...data,
                 advance: data.advance || null,
                 remainder: data.remainder || null,
                 status: data.status || null,
@@ -642,8 +643,27 @@ async function renderEmployeeMonthly() {
         }
     } catch (e) { /* период может не существовать */ }
 
-    const advanceStatus = getPayoutStatus(pay.advanceAmount, periodRec?.advance, advPlannedDate);
-    const remainderStatus = getPayoutStatus(pay.remainderAmount, periodRec?.remainder, remPlannedDate);
+    // ★ Статус выплаченной части — из сохранённого периода,
+    // неоплаченную часть считаем по актуальным данным.
+    const storedAdvanceAmount = Number(periodRec?.advance?.amount) || 0;
+    const storedRemainderAmount = Number(periodRec?.remainder?.amount) || 0;
+    const advancePaid = Number(periodRec?.advance?.paidAmount) || 0;
+    const remainderPaid = Number(periodRec?.remainder?.paidAmount) || 0;
+    if (remainderPaid > 0 || (Number(pay.accrued) || 0) <= 0) {
+        pay.accrued = Number(periodRec.accrued) || pay.accrued;
+        pay.days = Number(periodRec.days) || pay.days;
+        pay.hours = Number(periodRec.hours) || pay.hours;
+        pay.ot = Number(periodRec.ot) || pay.ot;
+    }
+    const advanceAmount = advancePaid > 0
+        ? storedAdvanceAmount
+        : (pay.advanceAmount > 0 ? pay.advanceAmount : storedAdvanceAmount);
+    const remainderAmount = remainderPaid > 0
+        ? storedRemainderAmount
+        : (pay.remainderAmount > 0 ? pay.remainderAmount : storedRemainderAmount);
+
+    const advanceStatus = getPayoutStatus(advanceAmount, periodRec?.advance, advPlannedDate);
+    const remainderStatus = getPayoutStatus(remainderAmount, periodRec?.remainder, remPlannedDate);
 
     container.innerHTML = `
         <div style="margin-bottom:14px;padding:16px;border:1px solid var(--line);border-radius:12px;background:rgba(255,181,46,.04);">
@@ -653,9 +673,9 @@ async function renderEmployeeMonthly() {
                 начислено за ${monthKey.replace('-', '.')} · ${Math.round(pay.days)} дн · ${Number(pay.hours).toFixed(1).replace('.', ',')} ч · перераб. ${Number(pay.ot).toFixed(1).replace('.', ',')} ч
             </div>
             <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; font-size:.85rem;">
-                <div>Аванс: <b>${Math.round(pay.advanceAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[advanceStatus] || ''})</span></div>
-                <div>Остаток: <b>${Math.round(pay.remainderAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[remainderStatus] || ''})</span></div>
-                <div>К выплате: <b style="color:var(--teal)">${Math.round(pay.netValue).toLocaleString()} ${cur}</b></div>
+                <div>Аванс: <b>${Math.round(advanceAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[advanceStatus] || ''})</span></div>
+                <div>Остаток: <b>${Math.round(remainderAmount).toLocaleString()} ${cur}</b> <span style="color:var(--mut)">(${PAYOUT_STATUS_LABELS[remainderStatus] || ''})</span></div>
+                <div>К выплате: <b style="color:var(--teal)">${Math.round(remainderAmount).toLocaleString()} ${cur}</b></div>
             </div>
         </div>
     `;
