@@ -33,6 +33,7 @@ if (!EMPLOYEE_ID) {
 // ============================================
 let currentWeekOffset = 0;
 let currentMonthOffset = 0;
+let monthlyRenderSeq = 0;
 let lastMonthlyCopy = '';
 let currentData = null;
 let employeeName = 'Сотрудник';
@@ -642,9 +643,43 @@ async function refreshWeek() {
 // ============================================
 // ★ МЕСЯЧНЫЙ РЕЖИМ (просмотр сотрудником)
 // ============================================
+// Посещаемость по дням месяца: берём недельные данные (админ/отметки)
+// и раскладываем их по календарной сетке.
+async function buildMonthAttendance(monthInfo, weekCache) {
+    const last = monthInfo.end.getUTCDate();
+    const days = [];
+    for (let d = 1; d <= last; d++) {
+        const date = new Date(Date.UTC(monthInfo.year, monthInfo.month - 1, d));
+        const weekKey = getWeekKeyUTC(date);
+        let wd = weekCache.get(weekKey);
+        if (!wd) {
+            const dow = (date.getUTCDay() + 6) % 7;
+            const monday = new Date(date.getTime() - dow * 86400000);
+            const dates = [];
+            for (let i = 0; i < 7; i++) dates.push(new Date(monday.getTime() + i * 86400000));
+            wd = await getWeekData(weekKey, dates);
+            weekCache.set(weekKey, wd);
+        }
+        const idx = (date.getUTCDay() + 6) % 7;
+        const hours = Number(wd.hours[idx]) || 0;
+        days.push({
+            day: d,
+            date,
+            weekday: idx,
+            hours,
+            work: hours > 0,
+            start: wd.workStart[idx] || '',
+            end: wd.workEnd[idx] || '',
+            source: wd.daySource[idx] || 'empty'
+        });
+    }
+    return days;
+}
+
 async function renderEmployeeMonthly(offset = currentMonthOffset) {
     const container = document.getElementById('employeeMonthlyPay');
     if (!container) return;
+    const seq = ++monthlyRenderSeq;
     container.style.display = '';
 
     const payroll = getEmployeePayroll();
@@ -656,13 +691,53 @@ async function renderEmployeeMonthly(offset = currentMonthOffset) {
 
     const weekStats = [];
     const weekRows = [];
+    const weekCache = new Map();
     for (const w of weeks) {
         const weekData = await getWeekData(w.weekKey, w.dates);
+        weekCache.set(w.weekKey, weekData);
         const s = calculateWeekPay(weekData, calcSettings);
         s.mondayDay = w.dates[0].getUTCDate();
         weekStats.push(s);
         weekRows.push({ weekKey: w.weekKey, dates: w.dates, stats: s });
     }
+
+    // ★ Посещаемость по всем дням месяца (включая дни до первого пн)
+    const monthDays = await buildMonthAttendance(monthInfo, weekCache);
+    const workedDays = monthDays.filter(d => d.work);
+    const attHours = workedDays.reduce((sum, d) => sum + d.hours, 0);
+    const attOt = workedDays.reduce((sum, d) => sum + Math.max(0, d.hours - settings.hpd), 0);
+    const todayStr = getUTCDateStr(new Date());
+    const firstWeekday = (new Date(Date.UTC(monthInfo.year, monthInfo.month - 1, 1)).getUTCDay() + 6) % 7;
+    const leadBlanks = '<div class="att-cell blank"></div>'.repeat(firstWeekday);
+    const trailBlanks = '<div class="att-cell blank"></div>'.repeat((7 - ((firstWeekday + monthDays.length) % 7)) % 7);
+    const attCells = monthDays.map(d => {
+        const cls = ['att-cell'];
+        if (d.work) cls.push('worked');
+        else cls.push('off');
+        if (d.source === 'admin' && d.work) cls.push('admin');
+        if (getUTCDateStr(d.date) === todayStr) cls.push('today');
+        const timeLine = d.work && d.start && d.end
+            ? `<span class="att-time">${d.start}–${d.end}</span>`
+            : '';
+        return `<div class="${cls.join(' ')}" title="${formatDateFull(d.date)}${d.work ? ' · ' + formatHours(d.hours) + ' ч' : ' · выходной'}">
+            <span class="att-num">${d.day}</span>
+            ${d.work ? `<span class="att-hours">${formatHours(d.hours)} ч</span>` : ''}
+            ${timeLine}
+        </div>`;
+    }).join('');
+    const attendanceHtml = `
+        <div class="month-attendance">
+            <div class="ma-head">
+                <b>Посещаемость за месяц</b>
+                <span>${workedDays.length} дн · ${formatHours(attHours)} ч${attOt > 0 ? ' · перераб. ' + formatHours(attOt) + ' ч' : ''}</span>
+            </div>
+            <div class="att-weekdays">${DAY_NAMES.map(n => `<span>${n}</span>`).join('')}</div>
+            <div class="att-grid">${leadBlanks}${attCells}${trailBlanks}</div>
+            <div class="att-legend">
+                <span><i class="att-dot worked"></i>из отметок / админа</span>
+                <span><i class="att-dot admin"></i>правка администратора</span>
+            </div>
+        </div>`;
 
     // ★ Активные долги — как в админ-панели: гасятся из остатка.
     let activeDebt = 0;
@@ -754,6 +829,8 @@ async function renderEmployeeMonthly(offset = currentMonthOffset) {
     }).join('');
     const hasWeekData = weekStats.some(s => Number(s.days) > 0 || Number(s.total) > 0);
 
+    if (seq !== monthlyRenderSeq) return; // ★ устаревший рендер не перетирает новый
+
     container.innerHTML = `
         <div class="calendar-nav monthly-nav">
             <button id="monthPrev" aria-label="Предыдущий месяц">◀</button>
@@ -813,6 +890,8 @@ async function renderEmployeeMonthly(offset = currentMonthOffset) {
                 ? 'расчёт по неделям, чьи понедельники попадают в месяц'
                 : 'детализация по неделям недоступна — суммы зафиксированы при выплате'}</div>
         </section>
+
+        ${attendanceHtml}
 
         ${hasWeekData ? `
         <div class="week-breakdown">
@@ -1008,11 +1087,70 @@ style.textContent = `
     .wb-meta { font-size: .7rem; color: var(--mut); font-family: var(--mono); text-align: right; }
     .wb-row b { color: var(--amber2); font-family: var(--mono); white-space: nowrap; }
 
+    /* ★ Посещаемость в месячном режиме */
+    .month-attendance {
+        border: 1px solid var(--line); border-radius: 12px;
+        padding: 12px 14px; background: rgba(255,255,255,.02); margin-bottom: 12px;
+    }
+    .ma-head {
+        display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+        font-size: .68rem; text-transform: uppercase; letter-spacing: .06em;
+        color: var(--mut); font-weight: 700; margin-bottom: 10px;
+    }
+    .ma-head span {
+        text-transform: none; letter-spacing: 0; font-weight: 600;
+        color: var(--txt); font-family: var(--mono); font-size: .72rem;
+    }
+    .att-weekdays, .att-grid {
+        display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+    }
+    .att-weekdays { margin-bottom: 5px; }
+    .att-weekdays span {
+        text-align: center; font-size: .62rem; color: var(--mut);
+        font-family: var(--mono); text-transform: uppercase;
+    }
+    .att-cell {
+        min-height: 54px; border: 1px solid var(--line); border-radius: 8px;
+        padding: 5px 6px; display: flex; flex-direction: column; gap: 2px;
+        background: rgba(255,255,255,.01); overflow: hidden;
+    }
+    .att-cell.blank { border-color: transparent; background: transparent; }
+    .att-cell.off { opacity: .5; }
+    .att-cell.worked { border-color: rgba(62,207,168,.35); background: rgba(62,207,168,.06); }
+    .att-cell.admin { border-color: rgba(255,181,46,.4); background: rgba(255,181,46,.06); }
+    .att-cell.today { box-shadow: inset 0 0 0 1px var(--amber); }
+    .att-num { font-family: var(--mono); font-size: .72rem; color: var(--mut); }
+    .att-cell.worked .att-num { color: var(--txt); font-weight: 700; }
+    .att-hours {
+        font-family: var(--mono); font-size: .68rem; color: var(--teal);
+        margin-top: auto; white-space: nowrap;
+    }
+    .att-cell.admin .att-hours { color: var(--amber); }
+    .att-time {
+        font-family: var(--mono); font-size: .58rem; color: var(--mut);
+        white-space: nowrap;
+    }
+    .att-legend {
+        display: flex; gap: 14px; flex-wrap: wrap; margin-top: 9px;
+        font-size: .64rem; color: var(--mut); font-family: var(--mono);
+    }
+    .att-legend .att-dot {
+        display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+        margin-right: 5px; vertical-align: middle;
+    }
+    .att-legend .att-dot.worked { background: rgba(62,207,168,.7); }
+    .att-legend .att-dot.admin { background: rgba(255,181,46,.8); }
+
     @media (max-width: 560px) {
         .payout-grid { grid-template-columns: 1fr; }
         .wb-row { grid-template-columns: 1fr auto; }
         .wb-meta { grid-column: 1; grid-row: 2; text-align: left; }
         .wb-row b { grid-column: 2; grid-row: 1 / span 2; }
+        .month-attendance { padding: 10px; }
+        .att-weekdays, .att-grid { gap: 4px; }
+        .att-cell { min-height: 44px; padding: 4px; border-radius: 6px; }
+        .att-time { display: none; }
+        .att-hours { font-size: .62rem; }
     }
 `;
 document.head.appendChild(style);
